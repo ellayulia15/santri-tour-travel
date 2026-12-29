@@ -134,3 +134,20 @@ Model operasional didaftarkan setelah model kendaraan dan lokasi melalui
 `initializeOperationalCostModels(sequelize)`. Migration menggunakan
 `btree_gist` yang sudah tersedia dari migration master kendaraan dan tidak
 membuat atau menghapus extension tersebut.
+
+Migration tarif makan mendefinisikan `meal_types`, `participant_meal_rates`,
+dan `crew_meal_rates`; jenis kru memakai FK ke `crew_types` yang sudah ada.
+Tidak ada jenis makan atau tarif contoh. Tarif aktif yang tumpang tindih
+ditolak per jenis makan untuk peserta, serta per kombinasi jenis makan/jenis
+kru untuk kru. Tanggal akhir tarif inklusif dan `effective_to` NULL berarti
+tidak berbatas akhir. Gunakan `findApplicableParticipantMealRate` atau
+`findApplicableCrewMealRate` pada
+`server/src/models/meal-rate.models.ts` dengan tanggal acuan; keduanya hanya
+mengembalikan tarif aktif yang berlaku dan menghasilkan `null` bila tidak ada
+tarif yang cocok, bukan memakai tarif kedaluwarsa. Panggil
+`initializeMealRateModels(sequelize)` setelah initializer model kendaraan,
+lokasi, dan operasional. Nilai `default_servings_per_day` yang NULL berarti
+belum dikonfigurasi; `getConfiguredDefaultServingsPerDay` mempertahankan
+kondisi tersebut sebagai `null`, sehingga backend tidak mengarang jumlah
+porsi. Kuantitas dari kalkulator tetap harus divalidasi dan dikalikan di
+backend dengan tarif database yang sesuai tanggal acuannya.
