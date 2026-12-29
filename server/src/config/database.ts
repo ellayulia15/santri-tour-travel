@@ -1,5 +1,6 @@
 import { Sequelize } from "sequelize";
 import { initializeUserAuthModels } from "../models/user-auth.models.js";
+import { initializeVehicleMasterModels } from "../models/vehicle-master.models.js";
 
 let sequelize: Sequelize | undefined;
 
@@ -45,6 +46,7 @@ export function getSequelize(): Sequelize {
   });
 
   initializeUserAuthModels(instance);
+  initializeVehicleMasterModels(instance);
   sequelize = instance;
   return sequelize;
 }
