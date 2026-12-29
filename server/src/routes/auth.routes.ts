@@ -4,18 +4,61 @@ import {
   resendVerification,
   verifyEmail,
 } from "../controllers/auth.controller.js";
-import { login } from "../controllers/login.controller.js";
+import { createLoginController } from "../controllers/login.controller.js";
+import {
+  createLogoutController,
+  createRefreshController,
+} from "../controllers/refresh-token.controller.js";
+import { env } from "../config/env.js";
+import { createCsrfOriginMiddleware } from "../middlewares/csrf-origin.middleware.js";
+import { SequelizeAuthPersistence } from "../repositories/auth.persistence.js";
+import { LoginService } from "../services/login.service.js";
+import { RefreshTokenService } from "../services/refresh-token.service.js";
 import {
   loginRateLimiter,
+  logoutRateLimiter,
+  refreshRateLimiter,
   registerRateLimiter,
   resendVerificationRateLimiter,
   verifyEmailRateLimiter,
 } from "../middlewares/auth-rate-limit.middleware.js";
 
 export const authRouter = Router();
+const persistence = new SequelizeAuthPersistence();
+const loginService = new LoginService(persistence, {
+  jwtAccessSecret: env.jwtAccessSecret,
+  jwtAccessExpiresInSeconds: env.jwtAccessExpiresIn,
+  jwtRefreshExpiresInDays: env.jwtRefreshExpiresInDays,
+  maximumFailedAttempts: env.loginMaxFailedAttempts,
+  lockoutDurationMinutes: env.loginLockoutDurationMinutes,
+  bcryptSaltRounds: env.bcryptSaltRounds,
+});
+const refreshTokenService = new RefreshTokenService(persistence, {
+  jwtAccessSecret: env.jwtAccessSecret,
+  jwtAccessExpiresInSeconds: env.jwtAccessExpiresIn,
+  jwtRefreshExpiresInDays: env.jwtRefreshExpiresInDays,
+});
+const csrfOriginCheck = createCsrfOriginMiddleware(env.corsAllowedOrigins);
+
+authRouter.post(
+  "/login",
+  loginRateLimiter,
+  createLoginController(loginService, env.refreshCookie),
+);
+authRouter.post(
+  "/refresh",
+  csrfOriginCheck,
+  refreshRateLimiter,
+  createRefreshController(refreshTokenService, env.refreshCookie),
+);
+authRouter.post(
+  "/logout",
+  csrfOriginCheck,
+  logoutRateLimiter,
+  createLogoutController(refreshTokenService, env.refreshCookie),
+);
 
 authRouter.post("/register", registerRateLimiter, register);
-authRouter.post("/login", loginRateLimiter, login);
 authRouter.post("/verify-email", verifyEmailRateLimiter, verifyEmail);
 authRouter.post(
   "/resend-verification",

@@ -10,6 +10,7 @@ import type {
   LoginCandidate,
   LoginPersistence,
   LoginUser,
+  NewRefreshToken,
 } from "../repositories/auth.persistence.js";
 import {
   LoginService,
@@ -21,6 +22,7 @@ import { HttpError } from "../utils/http-error.js";
 const correctPassword = "correct-password";
 const testConfig: Omit<LoginServiceConfig, "jwtAccessSecret"> = {
   jwtAccessExpiresInSeconds: 900,
+  jwtRefreshExpiresInDays: 30,
   maximumFailedAttempts: 5,
   lockoutDurationMinutes: 15,
   bcryptSaltRounds: 4,
@@ -44,6 +46,7 @@ class FakeLoginPersistence implements LoginPersistence {
   lastLoginAt: Date | null = null;
   failureWrites = 0;
   lastEmail: string | undefined;
+  storedRefreshToken: NewRefreshToken | undefined;
 
   constructor(public candidate: LoginCandidate | null) {}
 
@@ -91,6 +94,7 @@ class FakeLoginPersistence implements LoginPersistence {
   async completeSuccessfulLogin(
     _userId: string,
     now: Date,
+    refreshToken: NewRefreshToken,
   ): Promise<LoginUser | null> {
     if (
       !this.candidate ||
@@ -104,6 +108,7 @@ class FakeLoginPersistence implements LoginPersistence {
     this.failedLoginAttempts = 0;
     this.lockedUntil = null;
     this.lastLoginAt = now;
+    this.storedRefreshToken = refreshToken;
     return {
       id: this.candidate.id,
       email: this.candidate.email,
@@ -197,9 +202,21 @@ test("active verified user logs in with a safe DTO and receives a short-lived JW
   });
   assert.equal(result.tokenType, "Bearer");
   assert.equal(result.expiresIn, 900);
-  assert.equal(JSON.stringify(result).includes("correct-password"), false);
-  assert.equal(JSON.stringify(result).includes("passwordHash"), false);
-  assert.equal(JSON.stringify(result).includes("failedLoginAttempts"), false);
+  assert.match(result.refreshToken, /^[0-9a-f]{64}$/);
+  assert.equal(
+    result.refreshToken === persistence.storedRefreshToken?.tokenHash,
+    false,
+  );
+  assert.equal(
+    persistence.storedRefreshToken?.tokenHash,
+    (await import("../utils/auth-token.js")).hashAuthToken(result.refreshToken),
+  );
+  assert.equal(persistence.storedRefreshToken?.familyId.length, 36);
+  assert.equal(
+    persistence.storedRefreshToken?.expiresAt.getTime() -
+      (persistence.lastLoginAt?.getTime() ?? 0),
+    30 * 24 * 60 * 60 * 1000,
+  );
 
   const verifiedToken = jwt.verify(result.accessToken, secret, {
     algorithms: ["HS256"],

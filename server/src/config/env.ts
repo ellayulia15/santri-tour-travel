@@ -87,6 +87,90 @@ if (frontendUrlValue) {
   frontendUrl = parsedUrl.origin;
 }
 
+function parseOrigin(value: string, name: string): string {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(value);
+  } catch {
+    throw new Error(`${name} must contain valid HTTP or HTTPS origins`);
+  }
+
+  if (
+    (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+    (process.env.NODE_ENV === "production" &&
+      parsedUrl.protocol !== "https:") ||
+    parsedUrl.pathname !== "/" ||
+    parsedUrl.search ||
+    parsedUrl.hash ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    parsedUrl.origin !== value
+  ) {
+    throw new Error(`${name} must contain valid HTTP or HTTPS origins`);
+  }
+  return parsedUrl.origin;
+}
+
+const corsAllowedOriginsValue = optionalString("CORS_ALLOWED_ORIGINS");
+const corsAllowedOrigins = [
+  ...new Set(
+    (corsAllowedOriginsValue ?? frontendUrl ?? "")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean)
+      .map((origin) => parseOrigin(origin, "CORS_ALLOWED_ORIGINS")),
+  ),
+];
+
+const jwtRefreshExpiresInDays = parseInteger(
+  "JWT_REFRESH_EXPIRES_IN_DAYS",
+  process.env.JWT_REFRESH_EXPIRES_IN_DAYS,
+  30,
+  1,
+  365,
+);
+const cookieSecureValue = optionalString("COOKIE_SECURE");
+let cookieSecure = process.env.NODE_ENV === "production";
+if (cookieSecureValue !== undefined) {
+  const normalizedSecureValue = cookieSecureValue.toLowerCase();
+  if (
+    normalizedSecureValue !== "true" &&
+    normalizedSecureValue !== "false"
+  ) {
+    throw new Error("COOKIE_SECURE must be true or false");
+  }
+  cookieSecure = normalizedSecureValue === "true";
+}
+if (process.env.NODE_ENV === "production" && !cookieSecure) {
+  throw new Error("COOKIE_SECURE must be true in production");
+}
+
+const cookieSameSiteInput = (
+  optionalString("COOKIE_SAME_SITE") ?? "lax"
+).toLowerCase();
+let cookieSameSiteValue: "lax" | "strict" | "none";
+switch (cookieSameSiteInput) {
+  case "lax":
+  case "strict":
+  case "none":
+    cookieSameSiteValue = cookieSameSiteInput;
+    break;
+  default:
+    throw new Error("COOKIE_SAME_SITE must be lax, strict, or none");
+}
+if (cookieSameSiteValue === "none" && !cookieSecure) {
+  throw new Error("COOKIE_SECURE must be true when COOKIE_SAME_SITE is none");
+}
+
+const cookieDomain = optionalString("COOKIE_DOMAIN");
+if (
+  cookieDomain &&
+  (!/^(?:\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(cookieDomain) ||
+    cookieDomain.includes(".."))
+) {
+  throw new Error("COOKIE_DOMAIN must be a valid cookie domain");
+}
+
 const smtpHost = optionalString("SMTP_HOST");
 const smtpUser = optionalString("SMTP_USER");
 const smtpPass = process.env.SMTP_PASS || undefined;
@@ -146,8 +230,17 @@ export const env = {
   loginMaxFailedAttempts,
   loginLockoutDurationMinutes,
   jwtAccessExpiresIn,
+  jwtRefreshExpiresInDays,
   emailVerificationExpiresInHours,
   frontendUrl,
+  corsAllowedOrigins,
+  refreshCookie: {
+    secure: cookieSecure,
+    sameSite: cookieSameSiteValue,
+    path: "/api/auth",
+    maxAgeMilliseconds: jwtRefreshExpiresInDays * 24 * 60 * 60 * 1000,
+    domain: cookieDomain,
+  },
   jwtAccessSecret,
   smtp,
 };

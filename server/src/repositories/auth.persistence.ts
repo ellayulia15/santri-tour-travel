@@ -9,6 +9,7 @@ import {
 import { getSequelize } from "../config/database.js";
 import {
   EmailVerificationToken,
+  RefreshToken,
   User,
   UserProfile,
   type UserRole,
@@ -51,6 +52,20 @@ export interface LoginUser {
   fullName: string;
 }
 
+export interface RefreshTokenReplacement {
+  tokenHash: string;
+  expiresAt: Date;
+}
+
+export interface NewRefreshToken extends RefreshTokenReplacement {
+  familyId: string;
+}
+
+export interface RefreshSessionUser {
+  id: string;
+  role: UserRole;
+}
+
 export interface AuthPersistence {
   createCustomerAccount(input: CustomerAccountInput): Promise<CreatedCustomer>;
   verifyEmail(tokenHash: string, now: Date): Promise<boolean>;
@@ -69,7 +84,20 @@ export interface LoginPersistence {
     maximumAttempts: number,
     lockoutDurationMinutes: number,
   ): Promise<void>;
-  completeSuccessfulLogin(userId: string, now: Date): Promise<LoginUser | null>;
+  completeSuccessfulLogin(
+    userId: string,
+    now: Date,
+    refreshToken: NewRefreshToken,
+  ): Promise<LoginUser | null>;
+}
+
+export interface RefreshTokenPersistence {
+  rotateRefreshToken(
+    tokenHash: string,
+    replacement: RefreshTokenReplacement,
+    now: Date,
+  ): Promise<RefreshSessionUser | null>;
+  revokeRefreshTokenFamily(tokenHash: string, now: Date): Promise<void>;
 }
 
 function emailEquals(email: string) {
@@ -91,7 +119,7 @@ function hasEmailUniqueConstraint(error: unknown): boolean {
 }
 
 export class SequelizeAuthPersistence
-  implements AuthPersistence, LoginPersistence
+  implements AuthPersistence, LoginPersistence, RefreshTokenPersistence
 {
   async createCustomerAccount(
     input: CustomerAccountInput,
@@ -312,6 +340,7 @@ export class SequelizeAuthPersistence
   async completeSuccessfulLogin(
     userId: string,
     now: Date,
+    refreshToken: NewRefreshToken,
   ): Promise<LoginUser | null> {
     return getSequelize().transaction(async (transaction) => {
       const user = await User.unscoped().findByPk(userId, {
@@ -343,6 +372,15 @@ export class SequelizeAuthPersistence
         },
         { transaction },
       );
+      await RefreshToken.create(
+        {
+          userId: user.id,
+          tokenHash: refreshToken.tokenHash,
+          familyId: refreshToken.familyId,
+          expiresAt: refreshToken.expiresAt,
+        },
+        { transaction },
+      );
 
       return {
         id: user.id,
@@ -351,5 +389,153 @@ export class SequelizeAuthPersistence
         fullName: profile.fullName,
       };
     });
+  }
+
+  async rotateRefreshToken(
+    tokenHash: string,
+    replacement: RefreshTokenReplacement,
+    now: Date,
+  ): Promise<RefreshSessionUser | null> {
+    return getSequelize().transaction(async (transaction) => {
+      const candidate = await RefreshToken.unscoped().findOne({
+        where: { tokenHash },
+        attributes: ["id", "userId"],
+        transaction,
+      });
+      if (!candidate) {
+        return null;
+      }
+
+      const user = await User.unscoped().findByPk(candidate.userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!user) {
+        return null;
+      }
+
+      const token = await RefreshToken.unscoped().findByPk(candidate.id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!token || token.userId !== user.id) {
+        return null;
+      }
+
+      const tokenFromAnotherUser = await RefreshToken.unscoped().findOne({
+        where: {
+          familyId: token.familyId,
+          userId: { [Op.ne]: user.id },
+        },
+        attributes: ["id"],
+        transaction,
+      });
+      if (tokenFromAnotherUser) {
+        await this.revokeFamilyForUser(
+          token.userId,
+          token.familyId,
+          now,
+          transaction,
+        );
+        return null;
+      }
+
+      if (token.revokedAt) {
+        await this.revokeFamilyForUser(
+          token.userId,
+          token.familyId,
+          now,
+          transaction,
+        );
+        return null;
+      }
+
+      if (token.expiresAt <= now) {
+        return null;
+      }
+
+      if (user.status !== "active" || !user.emailVerifiedAt) {
+        await this.revokeFamilyForUser(
+          token.userId,
+          token.familyId,
+          now,
+          transaction,
+        );
+        return null;
+      }
+
+      const replacementToken = await RefreshToken.create(
+        {
+          userId: user.id,
+          tokenHash: replacement.tokenHash,
+          familyId: token.familyId,
+          expiresAt: replacement.expiresAt,
+        },
+        { transaction },
+      );
+      await token.update(
+        {
+          revokedAt: now,
+          replacedByTokenId: replacementToken.id,
+        },
+        { transaction },
+      );
+
+      return { id: user.id, role: user.role };
+    });
+  }
+
+  async revokeRefreshTokenFamily(
+    tokenHash: string,
+    now: Date,
+  ): Promise<void> {
+    await getSequelize().transaction(async (transaction) => {
+      const candidate = await RefreshToken.unscoped().findOne({
+        where: { tokenHash },
+        attributes: ["id", "userId"],
+        transaction,
+      });
+      if (!candidate) {
+        return;
+      }
+
+      const user = await User.unscoped().findByPk(candidate.userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!user) {
+        return;
+      }
+
+      const token = await RefreshToken.unscoped().findByPk(candidate.id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!token || token.userId !== user.id) {
+        return;
+      }
+
+      await this.revokeFamilyForUser(
+        token.userId,
+        token.familyId,
+        now,
+        transaction,
+      );
+    });
+  }
+
+  private async revokeFamilyForUser(
+    userId: string,
+    familyId: string,
+    now: Date,
+    transaction: Transaction,
+  ): Promise<void> {
+    await RefreshToken.unscoped().update(
+      { revokedAt: now },
+      {
+        where: { userId, familyId, revokedAt: null },
+        transaction,
+      },
+    );
   }
 }
