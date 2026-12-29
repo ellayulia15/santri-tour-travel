@@ -4,6 +4,7 @@ import {
   resendVerification,
   verifyEmail,
 } from "../controllers/auth.controller.js";
+import { getCurrentUser } from "../controllers/current-user.controller.js";
 import { createLoginController } from "../controllers/login.controller.js";
 import {
   createLogoutController,
@@ -11,6 +12,7 @@ import {
 } from "../controllers/refresh-token.controller.js";
 import { env } from "../config/env.js";
 import { createCsrfOriginMiddleware } from "../middlewares/csrf-origin.middleware.js";
+import { createAuthenticateMiddleware } from "../middlewares/authenticate.middleware.js";
 import { SequelizeAuthPersistence } from "../repositories/auth.persistence.js";
 import { LoginService } from "../services/login.service.js";
 import { RefreshTokenService } from "../services/refresh-token.service.js";
@@ -39,7 +41,12 @@ const refreshTokenService = new RefreshTokenService(persistence, {
   jwtRefreshExpiresInDays: env.jwtRefreshExpiresInDays,
 });
 const csrfOriginCheck = createCsrfOriginMiddleware(env.corsAllowedOrigins);
+const authenticate = createAuthenticateMiddleware(
+  persistence,
+  env.jwtAccessSecret,
+);
 
+authRouter.get("/me", authenticate, getCurrentUser);
 authRouter.post(
   "/login",
   loginRateLimiter,

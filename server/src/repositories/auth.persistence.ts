@@ -66,6 +66,15 @@ export interface RefreshSessionUser {
   role: UserRole;
 }
 
+export interface AuthenticatedUserRecord {
+  id: string;
+  email: string;
+  fullName: string | null;
+  role: UserRole;
+  status: UserStatus;
+  emailVerifiedAt: Date | null;
+}
+
 export interface AuthPersistence {
   createCustomerAccount(input: CustomerAccountInput): Promise<CreatedCustomer>;
   verifyEmail(tokenHash: string, now: Date): Promise<boolean>;
@@ -100,6 +109,10 @@ export interface RefreshTokenPersistence {
   revokeRefreshTokenFamily(tokenHash: string, now: Date): Promise<void>;
 }
 
+export interface AuthenticatedUserPersistence {
+  findCurrentUserById(userId: string): Promise<AuthenticatedUserRecord | null>;
+}
+
 function emailEquals(email: string) {
   return where(fn("LOWER", col("email")), email);
 }
@@ -119,7 +132,11 @@ function hasEmailUniqueConstraint(error: unknown): boolean {
 }
 
 export class SequelizeAuthPersistence
-  implements AuthPersistence, LoginPersistence, RefreshTokenPersistence
+  implements
+    AuthPersistence,
+    LoginPersistence,
+    RefreshTokenPersistence,
+    AuthenticatedUserPersistence
 {
   async createCustomerAccount(
     input: CustomerAccountInput,
@@ -302,6 +319,29 @@ export class SequelizeAuthPersistence
         lockedUntil: user.lockedUntil,
       };
     });
+  }
+
+  async findCurrentUserById(
+    userId: string,
+  ): Promise<AuthenticatedUserRecord | null> {
+    const user = await User.findByPk(userId);
+    if (!user) {
+      return null;
+    }
+
+    const profile = await UserProfile.findOne({
+      where: { userId: user.id },
+      attributes: ["fullName"],
+    });
+
+    return {
+      id: user.id,
+      email: user.email,
+      fullName: profile?.fullName ?? null,
+      role: user.role,
+      status: user.status,
+      emailVerifiedAt: user.emailVerifiedAt,
+    };
   }
 
   async recordLoginFailure(
