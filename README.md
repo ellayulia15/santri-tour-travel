@@ -172,3 +172,24 @@ diisi tetap dapat direpresentasikan. Validasi nilai harus memakai type guard
 service-layer melalui `readLodgingSettingValue`; nilai tidak ada atau NULL
 menghasilkan `null`, sedangkan tipe yang salah melempar error. Panggil
 `initializeLodgingModels(sequelize)` setelah initializer model yang sudah ada.
+
+Migration kalkulator mendefinisikan `calculator_settings`,
+`travel_calculations`, `calculation_vehicles`, dan `calculation_cost_items`;
+ini bukan tabel booking. `allow_customer_adjust_room_count` tetap bersumber
+dari `lodging_settings`, sedangkan konfigurasi biaya tetap memakai
+`operational_cost_settings`. Konfigurasi kalkulator JSONB divalidasi
+berdasarkan key melalui `readCalculatorSettingValue`; nilai yang belum ada
+tetap `null`, dan `max_participants` selalu dibatasi hard limit 60.
+`generateCalculationReferenceCode` membuat kode acak tanpa data pribadi.
+
+Kalkulasi menyimpan snapshot input, hasil, harga, tarif kendaraan, dan rincian
+biaya agar perubahan master tidak mengubah estimasi lama.
+`createPricingSnapshot` membuat salinan snapshot harga; backend tetap
+bertanggung jawab membangunnya dari input tervalidasi dan tarif master.
+`include_in_total` membedakan item yang dijumlahkan.
+`sumIncludedCalculationCostItems` dan `assertCalculationTotalMatchesItems`
+memakai aritmetika DECIMAL berbasis integer minor-unit agar total konsisten
+tanpa FLOAT. `calculateDurationNights`, validasi jumlah peserta, dan helper
+kapasitas memvalidasi tanggal, durasi, serta kapasitas armada. Panggil
+`initializeCalculatorModels(sequelize)` setelah model kendaraan dan lokasi.
+Tidak ada seed atau nilai bisnis default, booking, maupun endpoint.
