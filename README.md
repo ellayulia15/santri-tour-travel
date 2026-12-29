@@ -151,3 +151,24 @@ belum dikonfigurasi; `getConfiguredDefaultServingsPerDay` mempertahankan
 kondisi tersebut sebagai `null`, sehingga backend tidak mengarang jumlah
 porsi. Kuantitas dari kalkulator tetap harus divalidasi dan dikalikan di
 backend dengan tarif database yang sesuai tanggal acuannya.
+
+Migration penginapan mendefinisikan `lodging_types`, `lodging_room_types`,
+`lodging_rates`, dan `lodging_settings`; migration tidak membuat inventaris,
+reservasi, tarif, ataupun konfigurasi contoh. Jenis penginapan memakai kode
+string yang dapat dikelola admin, dan kode tipe kamar unik dalam kategorinya.
+Kapasitas standar harus positif dan kapasitas maksimum tidak boleh lebih
+rendah. `calculateMinimumRoomCount` menghitung kebutuhan awal dengan
+pembulatan ke atas, sedangkan `validateLodgingCapacity` memeriksa kapasitas
+maksimum gabungan tipe kamar yang dipilih; backend tetap menghitung harga dari
+tarif database.
+
+Gunakan `findApplicableLodgingRate` pada
+`server/src/models/lodging.models.ts` dengan tanggal acuan eksplisit. Helper
+hanya memilih tarif aktif yang berlaku, menggunakan tanggal akhir inklusif,
+dan mengembalikan `null` bila tarif tidak tersedia—bukan tarif kedaluwarsa;
+service kalkulator harus menandai biaya sebagai perlu dikonfirmasi.
+`lodging_settings.value` berupa JSONB nullable agar konfigurasi yang belum
+diisi tetap dapat direpresentasikan. Validasi nilai harus memakai type guard
+service-layer melalui `readLodgingSettingValue`; nilai tidak ada atau NULL
+menghasilkan `null`, sedangkan tipe yang salah melempar error. Panggil
+`initializeLodgingModels(sequelize)` setelah initializer model yang sudah ada.
