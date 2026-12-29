@@ -138,6 +138,7 @@ test(
       const { createApp } = await import("../app.js");
       const {
         EmailVerificationToken,
+        RefreshToken,
         User,
         UserProfile,
       } = await import("../models/user-auth.models.js");
@@ -152,6 +153,13 @@ test(
       const { hashAuthToken } = await import("../utils/auth-token.js");
       const { HttpError } = await import("../utils/http-error.js");
 
+      const integrationOrigin = env.corsAllowedOrigins[0];
+      if (!integrationOrigin) {
+        throw new Error(
+          "The test environment must allow at least one configured CORS origin.",
+        );
+      }
+
       sequelize = getSequelize();
       try {
         await sequelize.authenticate();
@@ -161,6 +169,7 @@ test(
           sequelize
             .getQueryInterface()
             .describeTable("email_verification_tokens"),
+          sequelize.getQueryInterface().describeTable("refresh_tokens"),
         ]);
       } catch {
         throw new Error(
@@ -294,6 +303,13 @@ test(
       if (loginResponse.status !== 200) {
         throw new Error("Active verified test account did not log in.");
       }
+      const loginCookie = loginResponse.headers.get("set-cookie");
+      const loginCookieMatch =
+        loginCookie?.match(/santri_refresh=([0-9a-f]{64})/) ?? null;
+      if (!loginCookieMatch) {
+        throw new Error("Login response did not set a refresh cookie.");
+      }
+      const loginRefreshToken = loginCookieMatch[1];
       const loginResponseBody: unknown = await loginResponse.json();
       if (
         !isRecord(loginResponseBody) ||
@@ -308,6 +324,7 @@ test(
       if (
         accessTokenString.includes("passwordHash") ||
         accessTokenString.includes("failedLoginAttempts") ||
+        accessTokenString.includes(loginRefreshToken) ||
         accessTokenString.includes("refresh_token") ||
         accessTokenString.includes(plainPassword)
       ) {
@@ -333,6 +350,86 @@ test(
         accessPayload.exp - accessPayload.iat !== env.jwtAccessExpiresIn
       ) {
         throw new Error("Login access token claims were invalid.");
+      }
+
+      const loginRefreshRow = await RefreshToken.unscoped().findOne({
+        where: { userId: registration.user.id },
+      });
+      if (
+        !loginRefreshRow ||
+        loginRefreshRow.tokenHash !== hashAuthToken(loginRefreshToken) ||
+        loginRefreshRow.familyId.length !== 36 ||
+        !loginCookie?.includes("HttpOnly") ||
+        !loginCookie.includes(`Path=${env.refreshCookie.path}`) ||
+        !loginCookie.toLowerCase().includes(`samesite=${env.refreshCookie.sameSite}`)
+      ) {
+        throw new Error("Login refresh cookie or persisted hash was invalid.");
+      }
+
+      const refreshResponse = await fetch(
+        `http://127.0.0.1:${port}/api/auth/refresh`,
+        {
+          method: "POST",
+          headers: {
+            cookie: `santri_refresh=${loginRefreshToken}`,
+            origin: integrationOrigin,
+          },
+        },
+      );
+      if (refreshResponse.status !== 200) {
+        throw new Error("Valid refresh cookie did not rotate successfully.");
+      }
+      const rotatedCookie = refreshResponse.headers.get("set-cookie");
+      const rotatedCookieMatch =
+        rotatedCookie?.match(/santri_refresh=([0-9a-f]{64})/) ?? null;
+      if (!rotatedCookieMatch) {
+        throw new Error("Refresh response did not set a replacement cookie.");
+      }
+      const rotatedToken = rotatedCookieMatch[1];
+      const refreshResponseBody: unknown = await refreshResponse.json();
+      if (
+        !isRecord(refreshResponseBody) ||
+        JSON.stringify(refreshResponseBody).includes(rotatedToken)
+      ) {
+        throw new Error("Refresh response exposed the raw refresh token.");
+      }
+      const rotatedRow = await RefreshToken.unscoped().findOne({
+        where: { tokenHash: hashAuthToken(rotatedToken) },
+      });
+      const revokedLoginRow = await RefreshToken.unscoped().findByPk(
+        loginRefreshRow.id,
+      );
+      if (
+        !rotatedRow ||
+        !revokedLoginRow ||
+        rotatedRow.familyId !== loginRefreshRow.familyId ||
+        revokedLoginRow.revokedAt === null ||
+        revokedLoginRow.replacedByTokenId !== rotatedRow.id
+      ) {
+        throw new Error("Refresh token rotation was not persisted atomically.");
+      }
+
+      const reusedResponse = await fetch(
+        `http://127.0.0.1:${port}/api/auth/refresh`,
+        {
+          method: "POST",
+          headers: {
+            cookie: `santri_refresh=${loginRefreshToken}`,
+            origin: integrationOrigin,
+          },
+        },
+      );
+      if (
+        reusedResponse.status !== 401 ||
+        !reusedResponse.headers.get("set-cookie")?.includes("Expires=")
+      ) {
+        throw new Error("Refresh token reuse was not rejected and cleared.");
+      }
+      const familyRows = await RefreshToken.unscoped().findAll({
+        where: { userId: registration.user.id, familyId: loginRefreshRow.familyId },
+      });
+      if (familyRows.some((token) => token.revokedAt === null)) {
+        throw new Error("Reuse detection did not revoke the entire token family.");
       }
 
       const loggedInUser = await User.unscoped().findByPk(registration.user.id);
@@ -380,6 +477,7 @@ test(
       const integrationLoginService = new LoginService(persistence, {
         jwtAccessSecret: env.jwtAccessSecret,
         jwtAccessExpiresInSeconds: env.jwtAccessExpiresIn,
+        jwtRefreshExpiresInDays: env.jwtRefreshExpiresInDays,
         maximumFailedAttempts: env.loginMaxFailedAttempts,
         lockoutDurationMinutes: env.loginLockoutDurationMinutes,
         bcryptSaltRounds: env.bcryptSaltRounds,

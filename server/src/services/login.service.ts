@@ -1,10 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import type {
   LoginPersistence,
   LoginUser,
 } from "../repositories/auth.persistence.js";
+import { hashAuthToken } from "../utils/auth-token.js";
+import { signAccessToken } from "../utils/access-token.js";
 import { normalizeEmail } from "../utils/auth-validation.js";
 import { HttpError } from "../utils/http-error.js";
 
@@ -13,6 +14,7 @@ const genericLoginFailure = "Invalid email or password.";
 export interface LoginServiceConfig {
   jwtAccessSecret: string | undefined;
   jwtAccessExpiresInSeconds: number;
+  jwtRefreshExpiresInDays: number;
   maximumFailedAttempts: number;
   lockoutDurationMinutes: number;
   bcryptSaltRounds: number;
@@ -20,6 +22,7 @@ export interface LoginServiceConfig {
 
 export interface LoginResult {
   accessToken: string;
+  refreshToken: string;
   tokenType: "Bearer";
   expiresIn: number;
   user: {
@@ -90,26 +93,35 @@ export class LoginService {
       throw new HttpError(401, genericLoginFailure);
     }
 
+    const sessionStartedAt = new Date();
+    const refreshToken = randomBytes(32).toString("hex");
+    const familyId = randomUUID();
     const user = await this.persistence.completeSuccessfulLogin(
       candidate.id,
-      new Date(),
+      sessionStartedAt,
+      {
+        tokenHash: hashAuthToken(refreshToken),
+        familyId,
+        expiresAt: new Date(
+          sessionStartedAt.getTime() +
+            this.config.jwtRefreshExpiresInDays * 24 * 60 * 60 * 1000,
+        ),
+      },
     );
     if (!user) {
       throw new HttpError(401, genericLoginFailure);
     }
 
-    const accessToken = jwt.sign(
-      { role: user.role },
+    const accessToken = signAccessToken(
+      user.id,
+      user.role,
       this.jwtAccessSecret,
-      {
-        algorithm: "HS256",
-        subject: user.id,
-        expiresIn: this.config.jwtAccessExpiresInSeconds,
-      },
+      this.config.jwtAccessExpiresInSeconds,
     );
 
     return {
       accessToken,
+      refreshToken,
       tokenType: "Bearer",
       expiresIn: this.config.jwtAccessExpiresInSeconds,
       user: {
