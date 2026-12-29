@@ -11,6 +11,8 @@ import {
   EmailVerificationToken,
   User,
   UserProfile,
+  type UserRole,
+  type UserStatus,
 } from "../models/user-auth.models.js";
 import { HttpError } from "../utils/http-error.js";
 
@@ -32,6 +34,23 @@ export interface VerificationRecipient {
   fullName: string;
 }
 
+export interface LoginCandidate {
+  id: string;
+  email: string;
+  passwordHash: string;
+  role: UserRole;
+  status: UserStatus;
+  emailVerifiedAt: Date | null;
+  lockedUntil: Date | null;
+}
+
+export interface LoginUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  fullName: string;
+}
+
 export interface AuthPersistence {
   createCustomerAccount(input: CustomerAccountInput): Promise<CreatedCustomer>;
   verifyEmail(tokenHash: string, now: Date): Promise<boolean>;
@@ -40,6 +59,17 @@ export interface AuthPersistence {
     tokenHash: string,
     expiresAt: Date,
   ): Promise<VerificationRecipient | null>;
+}
+
+export interface LoginPersistence {
+  findLoginCandidate(email: string, now: Date): Promise<LoginCandidate | null>;
+  recordLoginFailure(
+    userId: string,
+    now: Date,
+    maximumAttempts: number,
+    lockoutDurationMinutes: number,
+  ): Promise<void>;
+  completeSuccessfulLogin(userId: string, now: Date): Promise<LoginUser | null>;
 }
 
 function emailEquals(email: string) {
@@ -60,7 +90,9 @@ function hasEmailUniqueConstraint(error: unknown): boolean {
   );
 }
 
-export class SequelizeAuthPersistence implements AuthPersistence {
+export class SequelizeAuthPersistence
+  implements AuthPersistence, LoginPersistence
+{
   async createCustomerAccount(
     input: CustomerAccountInput,
   ): Promise<CreatedCustomer> {
@@ -207,6 +239,117 @@ export class SequelizeAuthPersistence implements AuthPersistence {
       );
 
       return { email: user.email, fullName: profile.fullName };
+    });
+  }
+
+  async findLoginCandidate(
+    email: string,
+    now: Date,
+  ): Promise<LoginCandidate | null> {
+    return getSequelize().transaction(async (transaction) => {
+      const user = await User.unscoped().findOne({
+        where: emailEquals(email),
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!user) {
+        return null;
+      }
+
+      if (user.lockedUntil && user.lockedUntil <= now) {
+        await user.update(
+          { failedLoginAttempts: 0, lockedUntil: null },
+          { transaction },
+        );
+      }
+
+      return {
+        id: user.id,
+        email: user.email,
+        passwordHash: user.passwordHash,
+        role: user.role,
+        status: user.status,
+        emailVerifiedAt: user.emailVerifiedAt,
+        lockedUntil: user.lockedUntil,
+      };
+    });
+  }
+
+  async recordLoginFailure(
+    userId: string,
+    now: Date,
+    maximumAttempts: number,
+    lockoutDurationMinutes: number,
+  ): Promise<void> {
+    await getSequelize().transaction(async (transaction) => {
+      const user = await User.unscoped().findByPk(userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!user || (user.lockedUntil && user.lockedUntil > now)) {
+        return;
+      }
+
+      const expiredLock = Boolean(user.lockedUntil && user.lockedUntil <= now);
+      const failedAttempts = expiredLock ? 0 : user.failedLoginAttempts;
+      const nextFailedAttempts = failedAttempts + 1;
+      const lockedUntil =
+        nextFailedAttempts >= maximumAttempts
+          ? new Date(now.getTime() + lockoutDurationMinutes * 60 * 1000)
+          : null;
+
+      await user.update(
+        {
+          failedLoginAttempts: nextFailedAttempts,
+          lockedUntil,
+        },
+        { transaction },
+      );
+    });
+  }
+
+  async completeSuccessfulLogin(
+    userId: string,
+    now: Date,
+  ): Promise<LoginUser | null> {
+    return getSequelize().transaction(async (transaction) => {
+      const user = await User.unscoped().findByPk(userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (
+        !user ||
+        user.status !== "active" ||
+        !user.emailVerifiedAt ||
+        (user.lockedUntil && user.lockedUntil > now)
+      ) {
+        return null;
+      }
+
+      const profile = await UserProfile.findOne({
+        where: { userId: user.id },
+        transaction,
+      });
+      if (!profile) {
+        return null;
+      }
+
+      await user.update(
+        {
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+          lastLoginAt: now,
+        },
+        { transaction },
+      );
+
+      return {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        fullName: profile.fullName,
+      };
     });
   }
 }

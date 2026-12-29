@@ -32,6 +32,27 @@ const bcryptSaltRounds = parseInteger(
   10,
   15,
 );
+const loginMaxFailedAttempts = parseInteger(
+  "LOGIN_MAX_FAILED_ATTEMPTS",
+  process.env.LOGIN_MAX_FAILED_ATTEMPTS,
+  5,
+  1,
+  20,
+);
+const loginLockoutDurationMinutes = parseInteger(
+  "LOGIN_LOCKOUT_DURATION_MINUTES",
+  process.env.LOGIN_LOCKOUT_DURATION_MINUTES,
+  15,
+  1,
+  1440,
+);
+const jwtAccessExpiresIn = parseInteger(
+  "JWT_ACCESS_EXPIRES_IN",
+  process.env.JWT_ACCESS_EXPIRES_IN,
+  900,
+  60,
+  86400,
+);
 const emailVerificationExpiresInHours = parseInteger(
   "EMAIL_VERIFICATION_EXPIRES_IN_HOURS",
   process.env.EMAIL_VERIFICATION_EXPIRES_IN_HOURS,
@@ -122,6 +143,9 @@ export const env = {
   port,
   trustProxyHops,
   bcryptSaltRounds,
+  loginMaxFailedAttempts,
+  loginLockoutDurationMinutes,
+  jwtAccessExpiresIn,
   emailVerificationExpiresInHours,
   frontendUrl,
   jwtAccessSecret,
