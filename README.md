@@ -161,10 +161,52 @@ mengembalikan entri dengan `expires_at` di masa depan; gunakan `unscoped()` bila
 perlu mengelola entri kedaluwarsa.
 
 Model TypeScript lokasi/rute/tol berada di
-`server/src/models/location-route-toll.models.ts`; panggil
-`initializeLocationRouteTollModels(sequelize)` untuk mendaftarkannya.
+`server/src/models/location-route-toll.models.ts`; `getSequelize()` mendaftarkan
+model tersebut setelah user-auth dan Vehicle Master pada singleton Sequelize.
 Gunakan `createRouteCacheKey` dari `server/src/utils/route-cache-key.ts` untuk
 membuat kunci berdasarkan koordinat, provider, dan profile.
+
+### Location & Route API
+
+Endpoint publik:
+
+- `GET /api/locations` dan `GET /api/locations/:id`
+- `GET /api/routes` dan `GET /api/routes/:id`
+
+Daftar lokasi mendukung `page`, `limit`, pencarian nama melalui `q`, dan filter
+`province`, `regency`, `district`, serta `village`. Semua data publik hanya
+memuat lokasi aktif. DTO lokasi publik hanya berisi ID, nama, dan wilayah
+administratif; alamat dan koordinat tetap internal. Rute publik hanya
+menampilkan rute aktif yang kedua lokasinya masih aktif. Pagination rute
+menerima `origin_location_id`, `destination_location_id`, `sort_by`, dan
+`sort_order`. Nilai `distance_km` tetap berupa string DECIMAL dan durasi dapat
+bernilai `null`.
+
+Semua endpoint pengelolaan berikut memerlukan access JWT admin melalui header
+`Authorization: Bearer <access_token>`:
+
+- `GET/POST /api/admin/locations`, `GET/PATCH/DELETE /api/admin/locations/:id`
+- `GET/POST /api/admin/routes`, `GET/PATCH/DELETE /api/admin/routes/:id`
+- `GET/POST /api/admin/toll-routes`, `GET/PATCH/DELETE /api/admin/toll-routes/:id`
+- `GET/POST /api/admin/toll-routes/:routeId/segments`
+- `PATCH /api/admin/toll-segments/:segmentId`
+- `POST /api/admin/toll-segments/:segmentId/rates`
+- `PATCH /api/admin/toll-segment-rates/:rateId`
+
+DELETE lokasi, rute manual, dan rute tol hanya mengarsipkan melalui
+`is_active=false`; tidak ada hard-delete segment atau endpoint penghapusan
+tarif. Periode tarif tol bersifat inklusif pada `effective_to`; `null` berarti
+tidak berbatas akhir. Exclusion constraint PostgreSQL tetap menjadi otoritas
+untuk menolak periode tarif yang bertumpang tindih (HTTP `409`). Belum ada
+public Toll API, routing provider eksternal, atau mapping kelas kendaraan ke
+kelas tarif tol.
+
+Fondasi internal `RouteResolutionService` memeriksa cache berdasarkan
+koordinat lokasi tersimpan, provider, profile, dan cache key. Cache hanya
+digunakan bila `expires_at` lebih besar dari waktu acuan; bila tidak ada cache
+valid, service mencoba rute manual aktif, lalu mengembalikan
+`needs_confirmation` jika jarak/durasi belum tersedia. Service ini belum
+memanggil provider routing atau menghitung tarif tol.
 
 Migration biaya operasional mendefinisikan `vehicle_operational_settings`,
 `parking_rates`, `crew_types`, `crew_allowance_rates`, dan

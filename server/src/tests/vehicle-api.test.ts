@@ -688,12 +688,26 @@ test("getSequelize initializes vehicle models and associations once", async () =
       VehicleRate,
       VehicleType,
     } = await import("../models/vehicle-master.models.js");
+    const {
+      Location,
+      Route,
+      RouteCache,
+      TollRoute,
+      TollSegment,
+      TollSegmentRate,
+    } = await import("../models/location-route-toll.models.js");
     const first = getSequelize();
     const associationCounts = [
       Object.keys(VehicleCategory.associations).length,
       Object.keys(VehicleType.associations).length,
       Object.keys(Vehicle.associations).length,
       Object.keys(VehicleRate.associations).length,
+      Object.keys(Location.associations).length,
+      Object.keys(Route.associations).length,
+      Object.keys(RouteCache.associations).length,
+      Object.keys(TollRoute.associations).length,
+      Object.keys(TollSegment.associations).length,
+      Object.keys(TollSegmentRate.associations).length,
     ];
     const second = getSequelize();
 
@@ -701,8 +715,14 @@ test("getSequelize initializes vehicle models and associations once", async () =
     assert.deepEqual(Object.keys(first.models).sort(), [
       "EmailVerificationToken",
       "FuelPrice",
+      "Location",
       "PasswordResetToken",
       "RefreshToken",
+      "Route",
+      "RouteCache",
+      "TollRoute",
+      "TollSegment",
+      "TollSegmentRate",
       "User",
       "UserProfile",
       "Vehicle",
@@ -724,12 +744,41 @@ test("getSequelize initializes vehicle models and associations once", async () =
     assert.deepEqual(Object.keys(VehicleRate.associations).sort(), [
       "vehicleType",
     ]);
+    assert.deepEqual(Object.keys(Location.associations).sort(), [
+      "destinationRoutes",
+      "destinationTollRoutes",
+      "originRoutes",
+      "originTollRoutes",
+    ]);
+    assert.deepEqual(Object.keys(Route.associations).sort(), [
+      "destinationLocation",
+      "originLocation",
+    ]);
+    assert.deepEqual(Object.keys(RouteCache.associations), []);
+    assert.deepEqual(Object.keys(TollRoute.associations).sort(), [
+      "destinationLocation",
+      "originLocation",
+      "segments",
+    ]);
+    assert.deepEqual(Object.keys(TollSegment.associations).sort(), [
+      "rates",
+      "tollRoute",
+    ]);
+    assert.deepEqual(Object.keys(TollSegmentRate.associations), [
+      "tollSegment",
+    ]);
     assert.deepEqual(
       [
         Object.keys(VehicleCategory.associations).length,
         Object.keys(VehicleType.associations).length,
         Object.keys(Vehicle.associations).length,
         Object.keys(VehicleRate.associations).length,
+        Object.keys(Location.associations).length,
+        Object.keys(Route.associations).length,
+        Object.keys(RouteCache.associations).length,
+        Object.keys(TollRoute.associations).length,
+        Object.keys(TollSegment.associations).length,
+        Object.keys(TollSegmentRate.associations).length,
       ],
       associationCounts,
     );
