@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "tsx --test src/tests/auth-phase1.test.ts",
+    "test:integration": "tsx --test src/tests/auth-phase1.integration.test.ts",
     "db:migrate": "sequelize-cli db:migrate --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models",
     "db:migrate:undo": "sequelize-cli db:migrate:undo --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models",
     "db:migrate:status": "sequelize-cli db:migrate:status --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models"
