@@ -226,6 +226,7 @@ menerapkan authorization/filtering di backend. Panggil
 7. `20261229200000-create-package-master-data.cjs`
 8. `20261229203000-create-website-cms-data.cjs`
 9. `20261229210000-create-user-auth-data.cjs`
+10. `20261229213000-create-email-verification-password-reset-tokens.cjs`
 
 Migration 8 sudah diterapkan. Migration berikutnya menunggu review; jalankan
 `npm run db:migrate` dari folder `server` hanya setelah menyetujui migration
@@ -254,8 +255,8 @@ Access JWT berumur pendek dan tidak disimpan di database. Refresh token
 nantinya dikirim melalui cookie HttpOnly, Secure di production, dan SameSite
 yang sesuai; endpoint perubahan state perlu proteksi CSRF. Rate limiting,
 pembatasan percobaan login, pemeriksaan status akun, serta otorisasi role
-diterapkan pada layer API/service. Email verification dan password reset belum
-memiliki tabel/token pada migration ini.
+diterapkan pada layer API/service. Migration 9 sendiri belum membuat token
+email verification atau password reset.
 
 Model berada di `server/src/models/user-auth.models.ts`; panggil
 `initializeUserAuthModels(sequelize)` untuk mendaftarkan model dan relasi.
@@ -263,3 +264,23 @@ Profile dan refresh token terhapus CASCADE saat user dihapus. Relasi token
 pengganti menggunakan self-reference SET NULL agar penghapusan token tidak
 menghapus rangkaian token lain. Migration ini hanya menyiapkan struktur data;
 belum membuat endpoint atau fitur autentikasi API.
+
+Migration 10 menambahkan `email_verification_tokens` dan
+`password_reset_tokens`. Keduanya hanya menyimpan hash SHA-256 lowercase 64
+karakter hex, bukan token asli; token acak kriptografis hanya dikirim melalui
+email. Token wajib kedaluwarsa setelah dibuat, dapat digunakan sekali, dan
+penggunaan harus ditandai secara atomik dalam transaction setelah memeriksa
+`used_at IS NULL` serta `expires_at` masih berlaku.
+
+Unique partial index per `user_id` untuk baris `used_at IS NULL` membatasi
+token belum terpakai per user. Saat mengirim ulang verification atau
+menerbitkan reset token baru, service harus menghapus token lama/expired dalam
+transaction sebelum membuat token baru. Saat verification berhasil, service
+harus dalam transaction yang sama mengisi `users.email_verified_at` dan
+menandai token terpakai. Setelah reset password berhasil, service harus dalam
+transaction yang sama memperbarui password, menandai token reset terpakai, dan
+mencabut semua `refresh_tokens` user. Kedua tabel
+token terhapus CASCADE saat user dihapus. Hash token juga dikecualikan dari
+default scope dan JSON serialization model; DTO/service tetap wajib mencegah
+hash masuk ke response. Migration ini belum membuat email/reset endpoint atau
+service.

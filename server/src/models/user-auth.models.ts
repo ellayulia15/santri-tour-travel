@@ -36,6 +36,27 @@ const timestampAttributes = () => ({
 const bcryptHashPattern = /^\$2[ab]\$\d{2}\$[./A-Za-z0-9]{53}$/;
 const sha256HexPattern = /^[0-9a-f]{64}$/;
 
+function validateOneTimeTokenDates(
+  createdAt: Date | null | undefined,
+  expiresAt: Date | null | undefined,
+  usedAt: Date | null | undefined,
+): void {
+  if (
+    createdAt instanceof Date &&
+    expiresAt instanceof Date &&
+    expiresAt <= createdAt
+  ) {
+    throw new Error("Token expiry must follow its creation.");
+  }
+  if (
+    createdAt instanceof Date &&
+    usedAt instanceof Date &&
+    usedAt < createdAt
+  ) {
+    throw new Error("Token use cannot predate its creation.");
+  }
+}
+
 export class User extends Model<
   InferAttributes<User>,
   InferCreationAttributes<User>
@@ -54,6 +75,8 @@ export class User extends Model<
   declare updatedAt: CreationOptional<Date>;
   declare profile?: NonAttribute<UserProfile | null>;
   declare refreshTokens?: NonAttribute<RefreshToken[]>;
+  declare emailVerificationTokens?: NonAttribute<EmailVerificationToken[]>;
+  declare passwordResetTokens?: NonAttribute<PasswordResetToken[]>;
 
   toJSON(): object {
     const { passwordHash: _passwordHash, ...safeUser } = this.get({
@@ -96,6 +119,44 @@ export class RefreshToken extends Model<
   declare user?: NonAttribute<User>;
   declare replacedByToken?: NonAttribute<RefreshToken | null>;
   declare replacedTokens?: NonAttribute<RefreshToken[]>;
+
+  toJSON(): object {
+    const { tokenHash: _tokenHash, ...safeToken } = this.get({ plain: true });
+    return safeToken;
+  }
+}
+
+export class EmailVerificationToken extends Model<
+  InferAttributes<EmailVerificationToken>,
+  InferCreationAttributes<EmailVerificationToken>
+> {
+  declare id: CreationOptional<string>;
+  declare userId: ForeignKey<User["id"]>;
+  declare tokenHash: string;
+  declare expiresAt: Date;
+  declare usedAt: CreationOptional<Date | null>;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
+  declare user?: NonAttribute<User>;
+
+  toJSON(): object {
+    const { tokenHash: _tokenHash, ...safeToken } = this.get({ plain: true });
+    return safeToken;
+  }
+}
+
+export class PasswordResetToken extends Model<
+  InferAttributes<PasswordResetToken>,
+  InferCreationAttributes<PasswordResetToken>
+> {
+  declare id: CreationOptional<string>;
+  declare userId: ForeignKey<User["id"]>;
+  declare tokenHash: string;
+  declare expiresAt: Date;
+  declare usedAt: CreationOptional<Date | null>;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
+  declare user?: NonAttribute<User>;
 
   toJSON(): object {
     const { tokenHash: _tokenHash, ...safeToken } = this.get({ plain: true });
@@ -302,6 +363,108 @@ export function initializeUserAuthModels(sequelize: Sequelize): void {
     },
   );
 
+  EmailVerificationToken.init(
+    {
+      id: {
+        type: DataTypes.UUID,
+        primaryKey: true,
+        defaultValue: DataTypes.UUIDV4,
+      },
+      userId: {
+        type: DataTypes.UUID,
+        allowNull: false,
+        field: "user_id",
+      },
+      tokenHash: {
+        type: DataTypes.STRING(64),
+        allowNull: false,
+        unique: true,
+        field: "token_hash",
+        validate: { is: sha256HexPattern },
+      },
+      expiresAt: {
+        type: DataTypes.DATE,
+        allowNull: false,
+        field: "expires_at",
+      },
+      usedAt: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        field: "used_at",
+      },
+      ...timestampAttributes(),
+    },
+    {
+      sequelize,
+      tableName: "email_verification_tokens",
+      timestamps: true,
+      underscored: true,
+      defaultScope: {
+        attributes: { exclude: ["tokenHash"] },
+      },
+      validate: {
+        tokenDatesAreValid(this: EmailVerificationToken) {
+          validateOneTimeTokenDates(
+            this.createdAt,
+            this.expiresAt,
+            this.usedAt,
+          );
+        },
+      },
+    },
+  );
+
+  PasswordResetToken.init(
+    {
+      id: {
+        type: DataTypes.UUID,
+        primaryKey: true,
+        defaultValue: DataTypes.UUIDV4,
+      },
+      userId: {
+        type: DataTypes.UUID,
+        allowNull: false,
+        field: "user_id",
+      },
+      tokenHash: {
+        type: DataTypes.STRING(64),
+        allowNull: false,
+        unique: true,
+        field: "token_hash",
+        validate: { is: sha256HexPattern },
+      },
+      expiresAt: {
+        type: DataTypes.DATE,
+        allowNull: false,
+        field: "expires_at",
+      },
+      usedAt: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        field: "used_at",
+      },
+      ...timestampAttributes(),
+    },
+    {
+      sequelize,
+      tableName: "password_reset_tokens",
+      timestamps: true,
+      underscored: true,
+      defaultScope: {
+        attributes: { exclude: ["tokenHash"] },
+      },
+      validate: {
+        tokenDatesAreValid(this: PasswordResetToken) {
+          validateOneTimeTokenDates(
+            this.createdAt,
+            this.expiresAt,
+            this.usedAt,
+          );
+        },
+      },
+    },
+  );
+
   User.hasOne(UserProfile, {
     foreignKey: "userId",
     as: "profile",
@@ -322,6 +485,32 @@ export function initializeUserAuthModels(sequelize: Sequelize): void {
     onUpdate: "CASCADE",
   });
   RefreshToken.belongsTo(User, {
+    foreignKey: "userId",
+    as: "user",
+    onDelete: "CASCADE",
+    onUpdate: "CASCADE",
+  });
+
+  User.hasMany(EmailVerificationToken, {
+    foreignKey: "userId",
+    as: "emailVerificationTokens",
+    onDelete: "CASCADE",
+    onUpdate: "CASCADE",
+  });
+  EmailVerificationToken.belongsTo(User, {
+    foreignKey: "userId",
+    as: "user",
+    onDelete: "CASCADE",
+    onUpdate: "CASCADE",
+  });
+
+  User.hasMany(PasswordResetToken, {
+    foreignKey: "userId",
+    as: "passwordResetTokens",
+    onDelete: "CASCADE",
+    onUpdate: "CASCADE",
+  });
+  PasswordResetToken.belongsTo(User, {
     foreignKey: "userId",
     as: "user",
     onDelete: "CASCADE",
