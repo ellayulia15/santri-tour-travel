@@ -55,3 +55,68 @@ Response dengan HTTP `200`:
   "message": "Santri Tour & Travel API is running"
 }
 ```
+
+## Database Supabase
+
+Salin `server/.env.example` menjadi `server/.env`, lalu isi `DATABASE_URL`
+dengan connection string PostgreSQL dari Supabase. Ganti placeholder password
+dan project reference; jangan commit file `.env`. SSL diaktifkan untuk koneksi
+database, dan logging SQL dinonaktifkan secara default.
+
+Jalankan backend dari folder `server`:
+
+```bash
+npm run dev
+```
+
+Uji koneksi database melalui:
+
+```bash
+curl http://localhost:4000/api/health/db
+```
+
+Endpoint mengembalikan HTTP `200` jika koneksi berhasil atau HTTP `503` dengan
+pesan generik jika database tidak tersedia. Detail error koneksi tidak
+dikirimkan ke response maupun log aplikasi.
+
+Migration dikelola dengan Sequelize CLI. Setelah `DATABASE_URL` diisi dan
+database dapat diakses, jalankan perintah dari folder `server`:
+
+```bash
+npm run db:migrate:status
+npm run db:migrate
+npm run db:migrate:undo
+```
+
+Migration dan seeder baru ditempatkan di `server/database/migrations` dan
+`server/database/seeders`. Database tidak diubah sampai perintah
+`npm run db:migrate` dijalankan secara eksplisit.
+
+Migration master kendaraan pertama mendefinisikan `vehicle_categories`,
+`vehicle_types`, `vehicles`, `vehicle_rates`, dan `fuel_prices`; tidak ada
+contoh data yang dimasukkan. Migration belum diterapkan otomatis. Periode tarif
+menganggap `effective_to` inklusif; database menolak periode aktif yang
+bertumpang tindih untuk tipe kendaraan/mode rental maupun jenis BBM yang sama.
+Tarif dan harga BBM tidak boleh negatif, dan setiap kendaraan harus mendukung
+setidaknya satu mode rental. Migration membutuhkan `btree_gist`; extension
+tidak dihapus saat migration di-undo karena dapat dipakai constraint lain.
+
+Model TypeScript master kendaraan berada di
+`server/src/models/vehicle-master.models.ts`. Panggil
+`initializeVehicleMasterModels(sequelize)` pada instance Sequelize sebelum
+menggunakan model; schema tetap dikelola oleh migration, bukan `sync`.
+
+Migration lokasi, rute, cache routing, dan tol mendefinisikan `locations`,
+`routes`, `route_cache`, `toll_routes`, `toll_segments`, dan
+`toll_segment_rates`. Migration memakai extension `btree_gist` yang dipasang
+oleh migration master kendaraan dan tidak mengubah extension tersebut. Periode
+tarif tol menggunakan tanggal akhir inklusif dan tidak boleh overlap untuk
+segmen/golongan yang sama. `RouteCache` memakai default scope yang hanya
+mengembalikan entri dengan `expires_at` di masa depan; gunakan `unscoped()` bila
+perlu mengelola entri kedaluwarsa.
+
+Model TypeScript lokasi/rute/tol berada di
+`server/src/models/location-route-toll.models.ts`; panggil
+`initializeLocationRouteTollModels(sequelize)` untuk mendaftarkannya.
+Gunakan `createRouteCacheKey` dari `server/src/utils/route-cache-key.ts` untuk
+membuat kunci berdasarkan koordinat, provider, dan profile.
