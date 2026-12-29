@@ -196,3 +196,35 @@ lokasi yang masih digunakan tidak dapat dihapus. Model berada di
 Terapkan migration secara manual setelah meninjau dengan `npm run db:migrate`
 dari folder `server`; pemeriksaan status dapat dilakukan dengan
 `npm run db:migrate:status`.
+
+Migration CMS website mendefinisikan `testimonials`, `gallery_categories`,
+`galleries`, `faq_categories`, `faqs`, dan `site_settings`, tanpa konten atau
+konfigurasi contoh. Status publikasi testimoni, galeri, dan FAQ memakai ENUM
+`draft`, `published`, `archived`; `source` testimoni dan grup pengaturan tetap
+berupa string agar tidak membatasi nilai yang dapat dikelola admin. Testimoni
+tidak menyimpan status verifikasi atau dianggap sebagai review transaksi.
+Galeri hanya menyimpan URL dan Cloudinary public ID, bukan binary image.
+Penghapusan kategori galeri/FAQ melepaskan relasi dengan mengosongkan foreign
+key, tanpa menghapus kontennya.
+
+`site_settings.setting_value` wajib berisi JSONB non-SQL-NULL; tidak ada key
+atau nilai bisnis bawaan. `validateSiteSettingValue` pada
+`server/src/models/website-cms.models.ts` menerima key, nilai, dan tipe yang
+diharapkan agar service dapat memvalidasi tipe tanpa mengarang schema setting.
+`is_public` hanya metadata untuk pemilihan konten; endpoint publik tetap harus
+menerapkan authorization/filtering di backend. Panggil
+`initializeWebsiteCmsModels(sequelize)` untuk mendaftarkan model CMS.
+
+### Urutan file migration
+
+1. `20261229170000-create-vehicle-master-data.cjs`
+2. `20261229173000-create-location-route-toll-data.cjs`
+3. `20261229180000-create-operational-cost-settings.cjs`
+4. `20261229183000-create-meal-rate-data.cjs`
+5. `20261229190000-create-lodging-data.cjs`
+6. `20261229193000-create-travel-calculator-data.cjs`
+7. `20261229200000-create-package-master-data.cjs`
+8. `20261229203000-create-website-cms-data.cjs`
+
+Migration 8 menunggu review dan belum diterapkan otomatis. Setelah review,
+jalankan `npm run db:migrate` dari folder `server`.
