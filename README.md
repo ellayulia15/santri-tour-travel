@@ -553,10 +553,11 @@ counter/lockout dan mengisi `last_login_at`. Rate limit login terpisah adalah 5
 request per IP per 15 menit; store rate limit saat ini per proses, sehingga
 deployment multi-instance memerlukan shared store.
 
-`npm test` menjalankan test Phase 1–3. Test memakai fake persistence untuk
-service, JWT, cookie, lockout, rotasi/reuse concurrency, CSRF, CORS, dan rate
-limiting; ini bukan bukti transaksi PostgreSQL nyata. Integration test tetap
-opt-in seperti di atas dan memerlukan database khusus serta inbox test.
+`npm test` menjalankan test Phase 1–4. Test memakai fake persistence untuk
+service, JWT, cookie, lockout, rotasi/reuse concurrency, autentikasi, role,
+CSRF, CORS, dan rate limiting; ini bukan bukti transaksi PostgreSQL nyata.
+Integration test tetap opt-in seperti di atas dan memerlukan database khusus
+serta inbox test.
 
 ### Authentication Phase 3: Refresh token rotation dan logout
 
@@ -640,3 +641,59 @@ deployment multi-instance memerlukan shared store. Test unit menggunakan fake
 persistence dan menguji cookie, CORS, CSRF, rotasi, reuse, serta race request;
 itu bukan bukti integrasi PostgreSQL/Supabase nyata. Tidak ada perubahan schema
 atau migration pada fase ini.
+
+### Authentication Phase 4: Middleware, current user, dan role authorization
+
+Route terlindungi membaca access JWT dari header:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+`authenticate` memverifikasi signature HS256 dan claims (`sub` UUID, `role`,
+`iat`, `exp`), lalu membaca user serta profil dari database pada setiap request.
+User harus masih ada, berstatus `active`, dan memiliki `email_verified_at`.
+Role yang digunakan request adalah role terkini dari database; role claim JWT
+tetap divalidasi sebagai role yang dikenal tetapi tidak menentukan otorisasi.
+Perubahan role berlaku pada request berikutnya tanpa menunggu JWT kedaluwarsa.
+User suspended/disabled atau belum terverifikasi langsung ditolak walau access
+token masih valid.
+
+`GET /api/auth/me` menggunakan middleware tersebut dan mengembalikan DTO aman:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "<user-uuid>",
+    "full_name": "Nama Customer",
+    "email": "customer@example.com",
+    "role": "customer",
+    "status": "active",
+    "email_verified_at": "2026-12-29T10:00:00.000Z"
+  }
+}
+```
+
+Endpoint ini hanya membaca data. Response tidak memuat password/token hash,
+refresh token, counter login gagal, atau waktu lockout.
+
+Perbedaan error:
+
+- `401 Unauthorized`: Bearer token tidak ada/salah/expired, signature atau
+  claims tidak valid, atau sesi tidak lagi diizinkan karena user hilang,
+  nonaktif, atau belum terverifikasi.
+- `403 Forbidden`: autentikasi berhasil, tetapi role database saat ini tidak
+  termasuk role yang diizinkan route.
+
+Gunakan middleware reusable berurutan: `authenticate` lebih dahulu, lalu
+`authorize("customer")` atau `authorize("admin")` sesuai kebijakan route.
+`authorize` melakukan pencocokan eksplisit; admin tidak otomatis memperoleh
+akses route customer. Saat ini belum ada endpoint bisnis/customer/admin yang
+memakai authorization; pengujian memakai test router internal, bukan route
+dummy production. Public registration tetap hanya menghasilkan role customer.
+
+Access JWT stateless tidak dicabut oleh logout dan tetap berlaku hingga expiry
+pendeknya, tetapi pemeriksaan user/status/role database tetap dilakukan setiap
+request terlindungi. Jika database tidak tersedia, request terlindungi gagal
+secara eksplisit dan tidak melanjutkan ke handler.

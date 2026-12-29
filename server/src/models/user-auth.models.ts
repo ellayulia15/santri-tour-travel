@@ -9,7 +9,7 @@ import {
   Sequelize,
 } from "sequelize";
 
-const userRoles = ["customer", "admin"] as const;
+export const USER_ROLES = ["customer", "admin"] as const;
 const userStatuses = [
   "pending_verification",
   "active",
@@ -17,8 +17,12 @@ const userStatuses = [
   "disabled",
 ] as const;
 
-export type UserRole = (typeof userRoles)[number];
+export type UserRole = (typeof USER_ROLES)[number];
 export type UserStatus = (typeof userStatuses)[number];
+
+export function isUserRole(value: unknown): value is UserRole {
+  return USER_ROLES.some((role) => role === value);
+}
 
 const timestampAttributes = () => ({
   createdAt: {
@@ -184,9 +188,9 @@ export function initializeUserAuthModels(sequelize: Sequelize): void {
         validate: { is: bcryptHashPattern },
       },
       role: {
-        type: DataTypes.ENUM(...userRoles),
+        type: DataTypes.ENUM(...USER_ROLES),
         allowNull: false,
-        validate: { isIn: [[...userRoles]] },
+        validate: { isIn: [[...USER_ROLES]] },
       },
       status: {
         type: DataTypes.ENUM(...userStatuses),
