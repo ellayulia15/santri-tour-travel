@@ -379,6 +379,92 @@ npm run build
 npx tsc --noEmit
 ```
 
-Atur SMTP terlebih dahulu untuk pengiriman sungguhan. Automated test hanya
-menggunakan fake persistence/transport dan tidak mengirim email, memakai akun
-produksi, atau menjalankan migration.
+Atur SMTP terlebih dahulu untuk pengiriman sungguhan. Unit test menggunakan
+fake persistence/transport dan tidak mengirim email. Integration test terpisah
+hanya berjalan dengan opt-in eksplisit serta URL database dan inbox test
+khusus; test tersebut tidak menjalankan migration atau memakai `server/.env`.
+
+#### Integration test PostgreSQL + SMTP
+
+Jalankan hanya dari `server` setelah menyiapkan **database non-production yang
+khusus untuk test**, satu inbox yang Anda kendalikan, dan akun SMTP yang
+diizinkan mengirim ke inbox tersebut. Test menolak URL database yang sama
+dengan `DATABASE_URL`, memeriksa tabel auth yang sudah ada tanpa menjalankan
+migration, dan menolak inbox yang sudah mempunyai akun. Test hanya menghapus
+row dengan user ID yang dibuatnya; tidak ada `TRUNCATE`, penghapusan akun yang
+telah ada, atau pengubahan schema. Jangan isi `AUTH_TEST_DATABASE_URL` dengan
+koneksi production.
+
+Jalankan test dengan environment berikut di shell (test runner tidak memuat
+`.env`):
+
+- `AUTH_INTEGRATION_TESTS=true`
+- `AUTH_TEST_DATABASE_URL`: URL dedicated test database, berbeda dari
+  `DATABASE_URL`.
+- `AUTH_TEST_DATABASE_CONFIRMATION=I_CONFIRM_THIS_IS_A_NON_PRODUCTION_TEST_DATABASE`
+- `AUTH_TEST_EMAIL`: alamat inbox test milik Anda.
+- `AUTH_TEST_EMAIL_CONFIRMATION`: nilai yang sama persis dengan
+  `AUTH_TEST_EMAIL` sebagai konfirmasi penerima.
+- Konfigurasi `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+  `SMTP_PASS`, `SMTP_FROM`, dan `FRONTEND_URL` yang valid.
+
+Kemudian jalankan `npm run test:integration`. Tanpa opt-in eksplisit suite
+berstatus skipped; opt-in tanpa konfigurasi lengkap akan gagal dengan nama
+environment variable yang masih perlu diisi. Integration test mengirim satu
+email verifikasi nyata hanya ke `AUTH_TEST_EMAIL`, menyimpan token mentah hanya
+di memori proses test untuk memanggil endpoint verify, memeriksa hash/status
+serta penggunaan ulang/expiry, dan mensimulasikan kegagalan mailer sambil
+memastikan account test tetap ada. Token mentah dan kredensial SMTP tidak
+dicetak. Keberhasilan SMTP berarti server SMTP menerima penerima, bukan jaminan
+pesan sudah masuk inbox; periksa inbox/spam secara manual.
+
+Contoh Postman manual (gunakan alamat test yang Anda kendalikan):
+
+1. Pastikan API berjalan dengan `FRONTEND_URL`, SMTP, dan database development
+   atau staging non-production yang benar; jangan gunakan database production.
+2. Kirim `POST http://localhost:4000/api/auth/register` dengan JSON:
+   `{"full_name":"Test Customer","email":"alamat-test-anda","password":"password-test-aman","confirm_password":"password-test-aman"}`.
+   Pastikan response `201`, role `customer`, status `pending_verification`,
+   dan tidak ada password/hash/token mentah. Jika `verification_email_sent`
+   bernilai `false`, SMTP belum menerima pesan; periksa konfigurasi sebelum
+   melanjutkan.
+3. Periksa inbox dan spam pada alamat test tersebut. Buka link verifikasi dan
+   salin nilai `token` dari query string; token tidak diberikan di response API.
+4. Kirim `POST http://localhost:4000/api/auth/verify-email` dengan JSON
+   `{"token":"<token-dari-link-email>"}`. Harapkan `200`; kirim token yang sama
+   sekali lagi dan pastikan ditolak.
+5. Periksa database dengan query read-only:
+
+   ```sql
+   SELECT id, email, role, status, email_verified_at
+   FROM users
+   WHERE LOWER(email) = LOWER('alamat-test-anda');
+
+   SELECT user_id, full_name
+   FROM user_profiles
+   WHERE user_id = '<id-dari-query-users>';
+
+   SELECT user_id,
+          length(token_hash) = 64 AND token_hash ~ '^[0-9a-f]{64}$' AS hash_format_ok,
+          expires_at,
+          used_at
+   FROM email_verification_tokens
+   WHERE user_id = '<id-dari-query-users>';
+   ```
+
+   Sebelum verifikasi, user harus `pending_verification`; setelahnya harus
+   `active`, `email_verified_at` dan token `used_at` harus terisi. Pastikan
+   `hash_format_ok` benar; jangan menyalin hash/token ke log atau laporan.
+6. Login belum termasuk fase ini dan tidak perlu diuji.
+
+Checklist sebelum integration test:
+
+- [ ] Database URL menunjuk ke project/database khusus testing, bukan production;
+      tabel `users`, `user_profiles`, dan `email_verification_tokens` sudah ada.
+- [ ] `AUTH_TEST_DATABASE_CONFIRMATION` diisi dengan marker yang tepat dan
+      `AUTH_TEST_EMAIL_CONFIRMATION` cocok dengan inbox yang Anda kuasai.
+- [ ] SMTP host/port/TLS/auth/from sesuai provider dan pengiriman diarahkan
+      hanya ke inbox test tersebut.
+- [ ] Hasil `npm test`, `npm run build`, dan `npx tsc --noEmit` lulus.
+- [ ] `npm run test:integration` dijalankan hanya setelah semua prasyarat di atas
+      dipastikan; tidak ada migration yang dijalankan.
