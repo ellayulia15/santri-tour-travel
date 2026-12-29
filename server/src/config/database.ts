@@ -1,4 +1,5 @@
 import { Sequelize } from "sequelize";
+import { initializeUserAuthModels } from "../models/user-auth.models.js";
 
 let sequelize: Sequelize | undefined;
 
@@ -19,14 +20,14 @@ function getDatabaseUrl(): string {
   return url.toString();
 }
 
-function getSequelize(): Sequelize {
+export function getSequelize(): Sequelize {
   if (sequelize) {
     return sequelize;
   }
 
   const isProduction = process.env.NODE_ENV === "production";
 
-  sequelize = new Sequelize(getDatabaseUrl(), {
+  const instance = new Sequelize(getDatabaseUrl(), {
     dialect: "postgres",
     dialectOptions: {
       ssl: {
@@ -43,6 +44,8 @@ function getSequelize(): Sequelize {
     },
   });
 
+  initializeUserAuthModels(instance);
+  sequelize = instance;
   return sequelize;
 }
 
