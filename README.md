@@ -172,3 +172,27 @@ diisi tetap dapat direpresentasikan. Validasi nilai harus memakai type guard
 service-layer melalui `readLodgingSettingValue`; nilai tidak ada atau NULL
 menghasilkan `null`, sedangkan tipe yang salah melempar error. Panggil
 `initializeLodgingModels(sequelize)` setelah initializer model yang sudah ada.
+
+Migration master paket wisata mendefinisikan `packages`, `package_images`,
+`package_itineraries`, `package_inclusions`, `package_exclusions`, dan
+`package_destinations`. Migration tidak memasukkan paket, harga, itinerary,
+atau gambar contoh. Tipe harga (`per_person`, `per_group`, `starting_from`,
+`quote_only`) dan status paket (`draft`, `published`, `archived`) memakai
+PostgreSQL ENUM karena nilainya merupakan himpunan pilihan tertutup dan
+mengikuti pola migration kalkulator; kategori dan destinasi yang dapat
+ditambahkan admin tetap memakai kolom string/lokasi, bukan ENUM. Harga dapat
+NULL, termasuk untuk paket yang belum ditetapkan harganya.
+
+Slug divalidasi sebagai lowercase kebab-case dan unik; kode paket unik saat
+diisi. Constraint menjaga durasi, harga, jumlah peserta (maksimal 60), format
+mata uang, dan batas jumlah peserta. Satu paket hanya dapat memiliki satu
+gambar utama. Itinerary diurutkan unik per paket/hari, dengan validasi waktu
+akhir terhadap waktu mulai. Destinasi wajib merujuk lokasi master atau
+menyediakan nama manual. Menghapus paket menghapus data komposisinya, sementara
+lokasi yang masih digunakan tidak dapat dihapus. Model berada di
+`server/src/models/package.models.ts`; panggil
+`initializePackageModels(sequelize)` setelah
+`initializeLocationRouteTollModels(sequelize)` mendaftarkan model `Location`.
+Terapkan migration secara manual setelah meninjau dengan `npm run db:migrate`
+dari folder `server`; pemeriksaan status dapat dilakukan dengan
+`npm run db:migrate:status`.
