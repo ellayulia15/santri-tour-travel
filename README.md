@@ -102,9 +102,54 @@ setidaknya satu mode rental. Migration membutuhkan `btree_gist`; extension
 tidak dihapus saat migration di-undo karena dapat dipakai constraint lain.
 
 Model TypeScript master kendaraan berada di
-`server/src/models/vehicle-master.models.ts`. Panggil
-`initializeVehicleMasterModels(sequelize)` pada instance Sequelize sebelum
-menggunakan model; schema tetap dikelola oleh migration, bukan `sync`.
+`server/src/models/vehicle-master.models.ts`. `getSequelize()` mendaftarkan
+model dan association master kendaraan satu kali pada instance singleton;
+schema tetap dikelola oleh migration, bukan `sync`.
+
+### Vehicle API
+
+Vehicle API menggunakan tabel master kendaraan yang sudah ada dan tidak
+menjalankan migration maupun membuat data contoh. Endpoint publik:
+
+- `GET /api/vehicles/categories`
+- `GET /api/vehicles/types`
+- `GET /api/vehicles`
+
+Daftar menerima pagination `page` dan `limit`, pencarian `q`, serta filter yang
+relevan seperti `category_id`, `type_id`, rentang `min_seats`/`max_seats`,
+`fuel_type`, dan `rental_mode`. Urutan dapat dipilih melalui `sort_by` dan
+`sort_order`. Endpoint tipe/kendaraan menerima `effective_on=YYYY-MM-DD`;
+default-nya tanggal UTC saat ini. Tarif publik hanya berisi tarif aktif yang
+berlaku pada tanggal tersebut. Batas `effective_to` bersifat inklusif dan
+`NULL` berarti tidak memiliki tanggal akhir. DTO publik tidak menyertakan
+nomor polisi, efisiensi BBM, atau status internal kendaraan.
+
+Semua endpoint pengelolaan berikut memerlukan access JWT admin melalui header
+`Authorization: Bearer <access_token>`:
+
+- `POST /api/admin/vehicles/categories`, `PATCH/DELETE /api/admin/vehicles/categories/:id`
+- `POST /api/admin/vehicles/types`, `PATCH/DELETE /api/admin/vehicles/types/:id`
+- `POST /api/admin/vehicles`, `PATCH/DELETE /api/admin/vehicles/:id`
+- `POST /api/admin/vehicle-types/:typeId/rates`
+- `PATCH/DELETE /api/admin/vehicle-rates/:rateId`
+
+Contoh membuat kategori:
+
+```bash
+curl -X POST http://localhost:4000/api/admin/vehicles/categories \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Minibus","slug":"minibus","description":null}'
+```
+
+Operasi `DELETE` mengarsipkan data melalui `is_active=false`; kendaraan juga
+diubah ke status `inactive`. Tidak ada hard delete sehingga foreign key dan
+riwayat yang merujuk data master tetap terjaga. Periode tarif aktif yang
+bertumpang tindih dikembalikan sebagai HTTP `409` berdasarkan exclusion
+constraint PostgreSQL; pemeriksaan aplikasi tidak menggantikan constraint
+tersebut. Endpoint admin memeriksa autentikasi dan role terbaru dari database:
+token yang valid tanpa role admin menerima `403`, sedangkan access token yang
+tidak valid menerima `401`.
 
 Migration lokasi, rute, cache routing, dan tol mendefinisikan `locations`,
 `routes`, `route_cache`, `toll_routes`, `toll_segments`, dan
@@ -690,9 +735,10 @@ Perbedaan error:
 Gunakan middleware reusable berurutan: `authenticate` lebih dahulu, lalu
 `authorize("customer")` atau `authorize("admin")` sesuai kebijakan route.
 `authorize` melakukan pencocokan eksplisit; admin tidak otomatis memperoleh
-akses route customer. Saat ini belum ada endpoint bisnis/customer/admin yang
-memakai authorization; pengujian memakai test router internal, bukan route
-dummy production. Public registration tetap hanya menghasilkan role customer.
+akses route customer. Route pengelolaan Vehicle API menggunakan
+`authenticate` dan `authorize("admin")`; endpoint publik tidak memerlukan
+autentikasi. Tidak ada endpoint provisioning admin, dan public registration
+tetap hanya menghasilkan role customer.
 
 Access JWT stateless tidak dicabut oleh logout dan tetap berlaku hingga expiry
 pendeknya, tetapi pemeriksaan user/status/role database tetap dilakukan setiap
