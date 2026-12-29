@@ -553,9 +553,9 @@ counter/lockout dan mengisi `last_login_at`. Rate limit login terpisah adalah 5
 request per IP per 15 menit; store rate limit saat ini per proses, sehingga
 deployment multi-instance memerlukan shared store.
 
-`npm test` menjalankan test Phase 1–5. Test memakai fake persistence untuk
+`npm test` menjalankan test Phase 1–6. Test memakai fake persistence untuk
 service, JWT, cookie, lockout, rotasi/reuse concurrency, autentikasi, role,
-CSRF, CORS, password reset, dan rate limiting; ini bukan bukti transaksi
+CSRF, CORS, password reset/change password, dan rate limiting; ini bukan bukti transaksi
 PostgreSQL nyata.
 Integration test tetap opt-in seperti di atas dan memerlukan database khusus
 serta inbox test.
@@ -762,3 +762,48 @@ rollback behavior, refresh revocation, rate limiting, dan race antara login
 serta reset. Fake persistence tidak membuktikan transaksi PostgreSQL nyata;
 `npm run test:integration` tetap opt-in dan konfigurasi suite yang ada menguji
 alur Phase 1, bukan real SMTP/database password reset.
+
+### Authentication Phase 6: Change password
+
+`PATCH /api/auth/change-password` mewajibkan access JWT:
+
+```http
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+{
+  "current_password": "<password-saat-ini>",
+  "new_password": "<password-baru>",
+  "confirm_password": "<password-baru>"
+}
+```
+
+ID user hanya diambil dari context middleware `authenticate`, tidak dari body.
+Password baru harus minimal 8 karakter, maksimal 72 byte UTF-8, dan cocok
+dengan konfirmasi. Password baru yang sama dengan password saat ini ditolak.
+Password lama diverifikasi dengan `bcryptjs`; password salah tidak mengubah
+password, timestamp, atau refresh token.
+
+Perubahan dan pencabutan seluruh refresh token aktif milik user dilakukan
+dalam satu transaction yang mengunci row user. Hash password yang dibaca untuk
+verifikasi diperiksa kembali setelah lock didapat, sehingga reset password atau
+change password bersamaan tidak dapat menimpa update dengan hash stale. Jika
+password berubah lebih dahulu, request change yang memakai hash lama ditolak;
+request reset/change yang terserialisasi tetap melakukan update secara atomik.
+Password, `password_changed_at`, role, email, status, profil, dan token tidak
+dikirim dalam response. Endpoint tidak menerbitkan access JWT atau mengirim
+email; response sukses meminta user login kembali untuk membuat sesi baru.
+
+Refresh token yang dicabut tidak dapat dipakai untuk membuat sesi baru. Access
+JWT bersifat stateless dan tidak dicabut oleh change password; access JWT yang
+sudah diterbitkan tetap diterima sampai expiry pendeknya. Klien sebaiknya
+membuang access token dari memori dan login kembali. Error validasi serta
+password saat ini yang salah menghasilkan `400`, access token tidak valid
+menghasilkan `401`, dan konflik perubahan password bersamaan menghasilkan
+`409`. Fase ini tidak mengubah schema atau migration dan tidak memerlukan
+environment variable baru.
+
+Test change-password mencakup validasi, autentikasi, bcrypt, refresh-token
+revocation, respons aman, request bersamaan, dan interaksi reset/change.
+Seperti test Phase 1–5, unit test memakai fake persistence dan bukan bukti
+transaksi database PostgreSQL nyata.

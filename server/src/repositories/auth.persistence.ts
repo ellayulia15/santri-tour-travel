@@ -119,6 +119,16 @@ export interface PasswordResetPersistence {
   ): Promise<boolean>;
 }
 
+export interface PasswordChangePersistence {
+  findCurrentPasswordHash(userId: string): Promise<string | null>;
+  updatePasswordAfterCurrentCheck(
+    userId: string,
+    expectedPasswordHash: string,
+    newPasswordHash: string,
+    now: () => Date,
+  ): Promise<"updated" | "account-unavailable" | "password-changed">;
+}
+
 export interface RefreshTokenPersistence {
   rotateRefreshToken(
     tokenHash: string,
@@ -155,6 +165,7 @@ export class SequelizeAuthPersistence
     AuthPersistence,
     LoginPersistence,
     PasswordResetPersistence,
+    PasswordChangePersistence,
     RefreshTokenPersistence,
     AuthenticatedUserPersistence
 {
@@ -392,24 +403,54 @@ export class SequelizeAuthPersistence
         return false;
       }
 
-      await user.update(
-        { passwordHash, passwordChangedAt: resetAt },
-        { transaction },
+      await this.updatePasswordAndRevokeRefreshTokens(
+        user,
+        passwordHash,
+        resetAt,
+        transaction,
       );
       await token.update({ usedAt: resetAt }, { transaction });
-      await RefreshToken.unscoped().update(
-        { revokedAt: resetAt },
-        {
-          where: {
-            userId: user.id,
-            revokedAt: null,
-            expiresAt: { [Op.gt]: resetAt },
-          },
-          transaction,
-        },
-      );
 
       return true;
+    });
+  }
+
+  async findCurrentPasswordHash(userId: string): Promise<string | null> {
+    const user = await User.unscoped().findByPk(userId, {
+      attributes: ["id", "passwordHash", "status", "emailVerifiedAt"],
+    });
+    if (!user || user.status !== "active" || !user.emailVerifiedAt) {
+      return null;
+    }
+
+    return user.passwordHash;
+  }
+
+  async updatePasswordAfterCurrentCheck(
+    userId: string,
+    expectedPasswordHash: string,
+    newPasswordHash: string,
+    now: () => Date,
+  ): Promise<"updated" | "account-unavailable" | "password-changed"> {
+    return getSequelize().transaction(async (transaction) => {
+      const user = await User.unscoped().findByPk(userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!user || user.status !== "active" || !user.emailVerifiedAt) {
+        return "account-unavailable";
+      }
+      if (user.passwordHash !== expectedPasswordHash) {
+        return "password-changed";
+      }
+
+      await this.updatePasswordAndRevokeRefreshTokens(
+        user,
+        newPasswordHash,
+        now(),
+        transaction,
+      );
+      return "updated";
     });
   }
 
@@ -702,6 +743,29 @@ export class SequelizeAuthPersistence
       { revokedAt: now },
       {
         where: { userId, familyId, revokedAt: null },
+        transaction,
+      },
+    );
+  }
+
+  private async updatePasswordAndRevokeRefreshTokens(
+    user: User,
+    passwordHash: string,
+    changedAt: Date,
+    transaction: Transaction,
+  ): Promise<void> {
+    await user.update(
+      { passwordHash, passwordChangedAt: changedAt },
+      { transaction },
+    );
+    await RefreshToken.unscoped().update(
+      { revokedAt: changedAt },
+      {
+        where: {
+          userId: user.id,
+          revokedAt: null,
+          expiresAt: { [Op.gt]: changedAt },
+        },
         transaction,
       },
     );

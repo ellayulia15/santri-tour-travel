@@ -8,6 +8,7 @@ import {
   forgotPassword,
   resetPassword,
 } from "../controllers/password-reset.controller.js";
+import { createChangePasswordController } from "../controllers/change-password.controller.js";
 import { getCurrentUser } from "../controllers/current-user.controller.js";
 import { createLoginController } from "../controllers/login.controller.js";
 import {
@@ -20,6 +21,7 @@ import { createAuthenticateMiddleware } from "../middlewares/authenticate.middle
 import { SequelizeAuthPersistence } from "../repositories/auth.persistence.js";
 import { LoginService } from "../services/login.service.js";
 import { RefreshTokenService } from "../services/refresh-token.service.js";
+import { ChangePasswordService } from "../services/change-password.service.js";
 import {
   loginRateLimiter,
   forgotPasswordRateLimiter,
@@ -46,6 +48,10 @@ const refreshTokenService = new RefreshTokenService(persistence, {
   jwtAccessExpiresInSeconds: env.jwtAccessExpiresIn,
   jwtRefreshExpiresInDays: env.jwtRefreshExpiresInDays,
 });
+const changePasswordService = new ChangePasswordService(persistence, {
+  bcryptSaltRounds: env.bcryptSaltRounds,
+  now: () => new Date(),
+});
 const csrfOriginCheck = createCsrfOriginMiddleware(env.corsAllowedOrigins);
 const authenticate = createAuthenticateMiddleware(
   persistence,
@@ -53,6 +59,11 @@ const authenticate = createAuthenticateMiddleware(
 );
 
 authRouter.get("/me", authenticate, getCurrentUser);
+authRouter.patch(
+  "/change-password",
+  authenticate,
+  createChangePasswordController(changePasswordService),
+);
 authRouter.post(
   "/login",
   loginRateLimiter,

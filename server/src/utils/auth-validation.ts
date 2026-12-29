@@ -18,6 +18,12 @@ export interface PasswordResetRequest {
   confirmPassword: string;
 }
 
+export interface ChangePasswordRequest {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}
+
 export type ParseResult<T> =
   | { success: true; value: T }
   | { success: false; errors: string[] };
@@ -46,6 +52,24 @@ function isValidEmail(email: string): boolean {
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+function addNewPasswordErrors(
+  errors: string[],
+  password: string,
+  passwordField: string,
+  confirmPassword: string,
+  confirmPasswordField: string,
+): void {
+  if ([...password].length < 8) {
+    errors.push(`${passwordField} must be at least 8 characters.`);
+  }
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    errors.push(`${passwordField} must be at most 72 bytes.`);
+  }
+  if (password !== confirmPassword) {
+    errors.push(`${passwordField} and ${confirmPasswordField} must match.`);
+  }
 }
 
 export function parseRegisterRequest(body: unknown): ParseResult<RegisterRequest> {
@@ -186,17 +210,59 @@ export function parsePasswordResetRequest(
   if (!isVerificationToken(token)) {
     errors.push("token must be a valid password reset token.");
   }
-  if ([...password].length < 8) {
-    errors.push("password must be at least 8 characters.");
-  }
-  if (Buffer.byteLength(password, "utf8") > 72) {
-    errors.push("password must be at most 72 bytes.");
-  }
-  if (password !== confirmPassword) {
-    errors.push("password and confirm_password must match.");
-  }
+  addNewPasswordErrors(
+    errors,
+    password,
+    "password",
+    confirmPassword,
+    "confirm_password",
+  );
 
   return errors.length > 0
     ? { success: false, errors }
     : { success: true, value: { token, password, confirmPassword } };
+}
+
+export function parseChangePasswordRequest(
+  body: unknown,
+): ParseResult<ChangePasswordRequest> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const errors: string[] = [];
+  if (
+    !hasOnlyKeys(body, [
+      "current_password",
+      "new_password",
+      "confirm_password",
+    ])
+  ) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const currentPassword =
+    typeof body.current_password === "string" ? body.current_password : "";
+  const newPassword =
+    typeof body.new_password === "string" ? body.new_password : "";
+  const confirmPassword =
+    typeof body.confirm_password === "string" ? body.confirm_password : "";
+
+  if (!currentPassword) {
+    errors.push("current_password is required.");
+  }
+  addNewPasswordErrors(
+    errors,
+    newPassword,
+    "new_password",
+    confirmPassword,
+    "confirm_password",
+  );
+
+  return errors.length > 0
+    ? { success: false, errors }
+    : {
+        success: true,
+        value: { currentPassword, newPassword, confirmPassword },
+      };
 }
