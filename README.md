@@ -225,6 +225,41 @@ menerapkan authorization/filtering di backend. Panggil
 6. `20261229193000-create-travel-calculator-data.cjs`
 7. `20261229200000-create-package-master-data.cjs`
 8. `20261229203000-create-website-cms-data.cjs`
+9. `20261229210000-create-user-auth-data.cjs`
 
-Migration 8 menunggu review dan belum diterapkan otomatis. Setelah review,
-jalankan `npm run db:migrate` dari folder `server`.
+Migration 8 sudah diterapkan. Migration berikutnya menunggu review; jalankan
+`npm run db:migrate` dari folder `server` hanya setelah menyetujui migration
+yang masih berstatus `down`.
+
+Migration akun/auth mendefinisikan `users`, `user_profiles`, dan
+`refresh_tokens`. Email memiliki unique index ekspresi pada `LOWER(email)`;
+service tetap harus menormalisasi email menjadi lowercase. Role dan status akun
+tidak memiliki default agar registrasi publik dan provisioning admin harus
+memilihnya secara eksplisit. Registrasi publik wajib menetapkan role
+`customer`; akun `admin` hanya dibuat melalui proses provisioning terproteksi.
+Tidak ada akun admin, token, ataupun data contoh di migration.
+
+`users.password_hash` dibatasi ke format hash bcrypt; implementasi autentikasi
+nanti menggunakan `bcryptjs`, tidak menyimpan password plaintext. `User` dan
+`RefreshToken` mengecualikan `passwordHash` dan `tokenHash` dari scope/query
+serta JSON serialization standar. Service/DTO tetap wajib membatasi response,
+terutama bila data sensitif diambil memakai query unscoped atau melalui raw
+query.
+
+Refresh token disimpan hanya sebagai hash SHA-256 lowercase 64-digit hex,
+dengan `family_id` untuk mengelompokkan rotasi. Token harus dirotasi pada
+setiap penggunaan; logout mencabut token terkait. Jika token yang sudah
+diganti digunakan kembali, backend harus dapat mencabut seluruh family.
+Access JWT berumur pendek dan tidak disimpan di database. Refresh token
+nantinya dikirim melalui cookie HttpOnly, Secure di production, dan SameSite
+yang sesuai; endpoint perubahan state perlu proteksi CSRF. Rate limiting,
+pembatasan percobaan login, pemeriksaan status akun, serta otorisasi role
+diterapkan pada layer API/service. Email verification dan password reset belum
+memiliki tabel/token pada migration ini.
+
+Model berada di `server/src/models/user-auth.models.ts`; panggil
+`initializeUserAuthModels(sequelize)` untuk mendaftarkan model dan relasi.
+Profile dan refresh token terhapus CASCADE saat user dihapus. Relasi token
+pengganti menggunakan self-reference SET NULL agar penghapusan token tidak
+menghapus rangkaian token lain. Migration ini hanya menyiapkan struktur data;
+belum membuat endpoint atau fitur autentikasi API.
