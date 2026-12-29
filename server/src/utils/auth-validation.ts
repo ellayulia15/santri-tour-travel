@@ -1,0 +1,130 @@
+import validator from "validator";
+
+export interface RegisterRequest {
+  fullName: string;
+  email: string;
+  password: string;
+}
+
+export type ParseResult<T> =
+  | { success: true; value: T }
+  | { success: false; errors: string[] };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyKeys(
+  body: Record<string, unknown>,
+  allowedKeys: readonly string[],
+): boolean {
+  return Object.keys(body).every((key) => allowedKeys.includes(key));
+}
+
+function isValidEmail(email: string): boolean {
+  return (
+    email.length <= 255 &&
+    validator.isEmail(email, {
+      allow_display_name: false,
+      allow_utf8_local_part: true,
+      require_tld: true,
+    })
+  );
+}
+
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function parseRegisterRequest(body: unknown): ParseResult<RegisterRequest> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const allowedKeys = ["full_name", "email", "password", "confirm_password"];
+  const errors: string[] = [];
+
+  if (!hasOnlyKeys(body, allowedKeys)) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
+  const email =
+    typeof body.email === "string" ? normalizeEmail(body.email) : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  const confirmPassword =
+    typeof body.confirm_password === "string" ? body.confirm_password : "";
+
+  if (!fullName) {
+    errors.push("full_name is required.");
+  } else if (fullName.length > 180) {
+    errors.push("full_name must be at most 180 characters.");
+  }
+
+  if (!email || !isValidEmail(email)) {
+    errors.push("email must be a valid email address.");
+  }
+
+  if (!password || [...password].length < 8) {
+    errors.push("password must be at least 8 characters.");
+  }
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    errors.push("password must be at most 72 bytes.");
+  }
+  if (password !== confirmPassword) {
+    errors.push("password and confirm_password must match.");
+  }
+
+  if (errors.length > 0) {
+    return { success: false, errors };
+  }
+
+  return {
+    success: true,
+    value: { fullName, email, password },
+  };
+}
+
+export function parseEmailRequest(
+  body: unknown,
+): ParseResult<{ email: string }> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const errors: string[] = [];
+  if (!hasOnlyKeys(body, ["email"])) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
+  if (!email || !isValidEmail(email)) {
+    errors.push("email must be a valid email address.");
+  }
+
+  return errors.length > 0
+    ? { success: false, errors }
+    : { success: true, value: { email } };
+}
+
+export function parseVerifyEmailRequest(
+  body: unknown,
+): ParseResult<{ token: string }> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const errors: string[] = [];
+  if (!hasOnlyKeys(body, ["token"])) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const token = typeof body.token === "string" ? body.token : "";
+  if (!/^[0-9a-f]{64}$/.test(token)) {
+    errors.push("token must be a valid verification token.");
+  }
+
+  return errors.length > 0
+    ? { success: false, errors }
+    : { success: true, value: { token } };
+}

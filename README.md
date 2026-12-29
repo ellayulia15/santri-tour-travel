@@ -228,9 +228,9 @@ menerapkan authorization/filtering di backend. Panggil
 9. `20261229210000-create-user-auth-data.cjs`
 10. `20261229213000-create-email-verification-password-reset-tokens.cjs`
 
-Migration 8 sudah diterapkan. Migration berikutnya menunggu review; jalankan
-`npm run db:migrate` dari folder `server` hanya setelah menyetujui migration
-yang masih berstatus `down`.
+Jalankan `npm run db:migrate` dari folder `server` hanya setelah meninjau
+migration yang masih berstatus `down`. Implementasi API di bawah tidak
+menjalankan atau mengubah migration.
 
 Migration akun/auth mendefinisikan `users`, `user_profiles`, dan
 `refresh_tokens`. Email memiliki unique index ekspresi pada `LOWER(email)`;
@@ -258,8 +258,10 @@ pembatasan percobaan login, pemeriksaan status akun, serta otorisasi role
 diterapkan pada layer API/service. Migration 9 sendiri belum membuat token
 email verification atau password reset.
 
-Model berada di `server/src/models/user-auth.models.ts`; panggil
-`initializeUserAuthModels(sequelize)` untuk mendaftarkan model dan relasi.
+Model berada di `server/src/models/user-auth.models.ts`; model dan relasi
+diinisialisasi secara lazy oleh `getSequelize()` saat koneksi database pertama
+kali digunakan. `initializeUserAuthModels(sequelize)` tetap tersedia untuk
+inisialisasi eksplisit dan pengujian.
 Profile dan refresh token terhapus CASCADE saat user dihapus. Relasi token
 pengganti menggunakan self-reference SET NULL agar penghapusan token tidak
 menghapus rangkaian token lain. Migration ini hanya menyiapkan struktur data;
@@ -284,3 +286,99 @@ token terhapus CASCADE saat user dihapus. Hash token juga dikecualikan dari
 default scope dan JSON serialization model; DTO/service tetap wajib mencegah
 hash masuk ke response. Migration ini belum membuat email/reset endpoint atau
 service.
+
+### Authentication Phase 1: register dan verifikasi email
+
+Fase ini menyediakan `POST /api/auth/register`,
+`POST /api/auth/verify-email`, dan `POST /api/auth/resend-verification`.
+Registrasi publik selalu membuat role `customer` dengan status
+`pending_verification`; request yang menyertakan field tambahan seperti `role`
+atau `status` ditolak. Password minimal 8 karakter, maksimal 72 byte UTF-8,
+dan di-hash memakai `bcryptjs` (default cost 12; konfigurasi menerima 10–15).
+Pembuatan user, profile, dan hash token verifikasi berlangsung dalam satu
+transaction. Email hanya dikirim setelah transaction commit.
+
+Verifikasi menerima token 64 karakter hex yang dikirim di email; database
+hanya menyimpan SHA-256 lowercase hex. Token mempunyai masa berlaku default 24
+jam (dapat dikonfigurasi hingga maksimum 168 jam), hanya dapat digunakan
+sekali, dan aktivasi user dilakukan atomik bersama penandaan token terpakai.
+Resend mengunci user dalam transaction, menghapus token yang belum dipakai,
+lalu membuat token pengganti sebelum mencoba mengirim email. Response resend
+generik untuk mencegah enumerasi email. Kegagalan pengiriman dicatat tanpa
+detail SMTP atau token; akun yang sudah dibuat tidak dihapus. Pada response
+registrasi `verification_email_sent` bernilai `true` hanya bila SMTP menerima
+pesan dari Nodemailer; itu bukan bukti email sudah masuk ke inbox.
+
+Contoh request Postman:
+
+```http
+POST /api/auth/register
+Content-Type: application/json
+
+{
+  "full_name": "Nama Customer",
+  "email": "customer@example.com",
+  "password": "password-kuat",
+  "confirm_password": "password-kuat"
+}
+```
+
+```http
+POST /api/auth/verify-email
+Content-Type: application/json
+
+{ "token": "<token-dari-email>" }
+```
+
+```http
+POST /api/auth/resend-verification
+Content-Type: application/json
+
+{ "email": "customer@example.com" }
+```
+
+Verifikasi berhasil merespons `200`; registrasi merespons `201` dengan DTO
+customer dan indikator pengiriman email, tanpa hash/password/token. Resend
+selalu merespons `202` dengan pesan generik. Token verification yang salah,
+kedaluwarsa, atau sudah digunakan ditolak. Ketiga endpoint memiliki rate limit
+per IP: register 5, verify 10, resend 3 request per 15 menit. Store bawaan
+berada di memori proses; deployment multi-instance perlu shared rate-limit
+store agar batasnya konsisten.
+
+Environment backend (isi `server/.env`, jangan commit secret):
+
+- `DATABASE_URL`: koneksi PostgreSQL yang sudah tersedia.
+- `PORT`: port server, default `4000`.
+- `TRUST_PROXY_HOPS`: jumlah proxy tepercaya di depan Express, default `0`.
+  Isi sesuai infrastruktur hanya jika server tidak dapat diakses langsung dari
+  jaringan tidak tepercaya; ini memastikan rate limit memakai IP client yang
+  benar.
+- `BCRYPT_SALT_ROUNDS`: cost bcrypt, default `12`.
+- `EMAIL_VERIFICATION_EXPIRES_IN_HOURS`: default `24`, rentang `1`–`168`.
+- `FRONTEND_URL`: origin frontend HTTP/HTTPS, digunakan untuk CORS dan link
+  `/verify-email?token=...`.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`,
+  `SMTP_FROM`: seluruh konfigurasi SMTP harus diisi bersama; port default
+  `587`. Tanpa konfigurasi SMTP, akun tetap dibuat tetapi response registrasi
+  secara eksplisit menandai email belum terkirim.
+- `JWT_ACCESS_SECRET`: placeholder opsional untuk fase login berikutnya; belum
+  digunakan oleh API ini.
+
+CORS dibatasi ke origin `FRONTEND_URL` (bukan wildcard) dengan credentials
+aktif. Konfigurasikan HTTPS di production pada server/reverse proxy. Tidak ada
+login, JWT, refresh rotation, logout, reset-password endpoint, provisioning
+admin, atau fitur frontend pada fase ini. Migration tidak dijalankan otomatis.
+
+Menjalankan dan menguji backend dari folder `server`:
+
+```sh
+npm install
+npm run dev
+npm test
+npm run build
+npx tsc --noEmit
+```
+
+Atur SMTP terlebih dahulu untuk pengiriman sungguhan. Automated test hanya
+menggunakan fake persistence/transport dan tidak mengirim email, memakai akun
+produksi, atau menjalankan migration.

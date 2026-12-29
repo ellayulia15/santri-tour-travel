@@ -1,7 +1,129 @@
-const port = Number(process.env.PORT ?? 4000);
-
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  throw new Error("PORT must be an integer between 1 and 65535");
+function optionalString(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value || undefined;
 }
 
-export const env = { port };
+function parseInteger(
+  name: string,
+  value: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const parsed = value === undefined ? fallback : Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return parsed;
+}
+
+const port = parseInteger("PORT", process.env.PORT, 4000, 1, 65535);
+const trustProxyHops = parseInteger(
+  "TRUST_PROXY_HOPS",
+  process.env.TRUST_PROXY_HOPS,
+  0,
+  0,
+  5,
+);
+const bcryptSaltRounds = parseInteger(
+  "BCRYPT_SALT_ROUNDS",
+  process.env.BCRYPT_SALT_ROUNDS,
+  12,
+  10,
+  15,
+);
+const emailVerificationExpiresInHours = parseInteger(
+  "EMAIL_VERIFICATION_EXPIRES_IN_HOURS",
+  process.env.EMAIL_VERIFICATION_EXPIRES_IN_HOURS,
+  24,
+  1,
+  168,
+);
+
+const frontendUrlValue = optionalString("FRONTEND_URL");
+let frontendUrl: string | undefined;
+
+if (frontendUrlValue) {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(frontendUrlValue);
+  } catch {
+    throw new Error("FRONTEND_URL must be a valid HTTP or HTTPS origin");
+  }
+
+  if (
+    (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+    (process.env.NODE_ENV === "production" &&
+      parsedUrl.protocol !== "https:") ||
+    parsedUrl.pathname !== "/" ||
+    parsedUrl.search ||
+    parsedUrl.hash ||
+    parsedUrl.username ||
+    parsedUrl.password
+  ) {
+    throw new Error("FRONTEND_URL must be a valid HTTP or HTTPS origin");
+  }
+  frontendUrl = parsedUrl.origin;
+}
+
+const smtpHost = optionalString("SMTP_HOST");
+const smtpUser = optionalString("SMTP_USER");
+const smtpPass = process.env.SMTP_PASS || undefined;
+const smtpFrom = optionalString("SMTP_FROM");
+const configuredSmtpFields = [smtpHost, smtpUser, smtpPass, smtpFrom].filter(
+  Boolean,
+).length;
+
+if (configuredSmtpFields !== 0 && configuredSmtpFields !== 4) {
+  throw new Error(
+    "SMTP_HOST, SMTP_USER, SMTP_PASS, and SMTP_FROM must be configured together",
+  );
+}
+
+const smtpSecureValue = optionalString("SMTP_SECURE");
+let smtpSecure = false;
+if (smtpSecureValue !== undefined) {
+  const normalizedSecureValue = smtpSecureValue.toLowerCase();
+  if (
+    normalizedSecureValue !== "true" &&
+    normalizedSecureValue !== "false"
+  ) {
+    throw new Error("SMTP_SECURE must be true or false");
+  }
+  smtpSecure = normalizedSecureValue === "true";
+}
+
+const smtpPort = parseInteger(
+  "SMTP_PORT",
+  optionalString("SMTP_PORT"),
+  587,
+  1,
+  65535,
+);
+const jwtAccessSecret = process.env.JWT_ACCESS_SECRET || undefined;
+
+if (jwtAccessSecret && Buffer.byteLength(jwtAccessSecret, "utf8") < 32) {
+  throw new Error("JWT_ACCESS_SECRET must be at least 32 bytes when configured");
+}
+
+const smtp =
+  smtpHost && smtpUser && smtpPass && smtpFrom
+    ? {
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        user: smtpUser,
+        pass: smtpPass,
+        from: smtpFrom,
+      }
+    : undefined;
+
+export const env = {
+  port,
+  trustProxyHops,
+  bcryptSaltRounds,
+  emailVerificationExpiresInHours,
+  frontendUrl,
+  jwtAccessSecret,
+  smtp,
+};
