@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
 import { col, fn, where } from "sequelize";
 import { test } from "node:test";
 import validator from "validator";
@@ -17,6 +18,10 @@ function requiredValue(name: string): string {
     throw new Error(`Integration test requires ${name}.`);
   }
   return value;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function requiredIntegrationConfig(): {
@@ -35,6 +40,7 @@ function requiredIntegrationConfig(): {
     "SMTP_PASS",
     "SMTP_FROM",
     "FRONTEND_URL",
+    "JWT_ACCESS_SECRET",
   ];
   const missing = requiredNames.filter(
     (name) => !process.env[name] || process.env[name]?.trim() === "",
@@ -139,10 +145,12 @@ test(
         "../repositories/auth.persistence.js"
       );
       const { AuthService } = await import("../services/auth.service.js");
+      const { LoginService } = await import("../services/login.service.js");
       const { sendVerificationEmail } = await import(
         "../services/email.service.js"
       );
       const { hashAuthToken } = await import("../utils/auth-token.js");
+      const { HttpError } = await import("../utils/http-error.js");
 
       sequelize = getSequelize();
       try {
@@ -267,6 +275,146 @@ test(
         await postVerificationToken(randomBytes(32).toString("hex")),
         400,
       );
+
+      await activatedUser.update({
+        failedLoginAttempts: 2,
+        lockedUntil: null,
+      });
+      const loginResponse = await fetch(
+        `http://127.0.0.1:${port}/api/auth/login`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            email: testEmail,
+            password: plainPassword,
+          }),
+        },
+      );
+      if (loginResponse.status !== 200) {
+        throw new Error("Active verified test account did not log in.");
+      }
+      const loginResponseBody: unknown = await loginResponse.json();
+      if (
+        !isRecord(loginResponseBody) ||
+        !isRecord(loginResponseBody.data) ||
+        typeof loginResponseBody.data.access_token !== "string" ||
+        !isRecord(loginResponseBody.data.user)
+      ) {
+        throw new Error("Login response did not contain the safe token DTO.");
+      }
+      const accessToken = loginResponseBody.data.access_token;
+      const accessTokenString = JSON.stringify(loginResponseBody);
+      if (
+        accessTokenString.includes("passwordHash") ||
+        accessTokenString.includes("failedLoginAttempts") ||
+        accessTokenString.includes("refresh_token") ||
+        accessTokenString.includes(plainPassword)
+      ) {
+        throw new Error("Login response contained an internal or sensitive field.");
+      }
+
+      let accessPayload: string | jwt.JwtPayload;
+      try {
+        accessPayload = jwt.verify(
+          accessToken,
+          requiredValue("JWT_ACCESS_SECRET"),
+          { algorithms: ["HS256"] },
+        );
+      } catch {
+        throw new Error("Login access token failed local signature validation.");
+      }
+      if (
+        typeof accessPayload === "string" ||
+        accessPayload.sub !== registration.user.id ||
+        accessPayload.role !== "customer" ||
+        typeof accessPayload.iat !== "number" ||
+        typeof accessPayload.exp !== "number" ||
+        accessPayload.exp - accessPayload.iat !== env.jwtAccessExpiresIn
+      ) {
+        throw new Error("Login access token claims were invalid.");
+      }
+
+      const loggedInUser = await User.unscoped().findByPk(registration.user.id);
+      if (
+        !loggedInUser ||
+        loggedInUser.failedLoginAttempts !== 0 ||
+        loggedInUser.lockedUntil !== null ||
+        !(loggedInUser.lastLoginAt instanceof Date)
+      ) {
+        throw new Error("Successful login did not reset account lockout fields.");
+      }
+
+      const concurrentLoginEmail = aliasedTestEmail(
+        testEmail,
+        "concurrent-login",
+        randomUUID(),
+      );
+      const concurrentLoginUser = await sequelize.transaction(
+        async (transaction) => {
+          const testUser = await User.create(
+            {
+              email: concurrentLoginEmail,
+              passwordHash: await bcrypt.hash(
+                plainPassword,
+                env.bcryptSaltRounds,
+              ),
+              role: "customer",
+              status: "active",
+              emailVerifiedAt: new Date(),
+            },
+            { transaction },
+          );
+          await UserProfile.create(
+            {
+              userId: testUser.id,
+              fullName: "Concurrent Login Integration Test",
+            },
+            { transaction },
+          );
+          return testUser;
+        },
+      );
+      createdUserIds.push(concurrentLoginUser.id);
+
+      const integrationLoginService = new LoginService(persistence, {
+        jwtAccessSecret: env.jwtAccessSecret,
+        jwtAccessExpiresInSeconds: env.jwtAccessExpiresIn,
+        maximumFailedAttempts: env.loginMaxFailedAttempts,
+        lockoutDurationMinutes: env.loginLockoutDurationMinutes,
+        bcryptSaltRounds: env.bcryptSaltRounds,
+      });
+      const concurrentResults = await Promise.all(
+        Array.from(
+          { length: env.loginMaxFailedAttempts + 3 },
+          async () => {
+            try {
+              await integrationLoginService.login(
+                concurrentLoginEmail,
+                "incorrect-integration-password",
+              );
+              return 200;
+            } catch (error) {
+              return error instanceof HttpError ? error.statusCode : 500;
+            }
+          },
+        ),
+      );
+      if (!concurrentResults.every((status) => status === 401)) {
+        throw new Error("Concurrent incorrect logins did not fail generically.");
+      }
+
+      const lockedTestUser = await User.unscoped().findByPk(
+        concurrentLoginUser.id,
+      );
+      if (
+        !lockedTestUser ||
+        lockedTestUser.failedLoginAttempts !== env.loginMaxFailedAttempts ||
+        !(lockedTestUser.lockedUntil instanceof Date) ||
+        lockedTestUser.lockedUntil <= new Date()
+      ) {
+        throw new Error("Concurrent failed logins did not atomically lock the account.");
+      }
 
       const expiredUserEmail = aliasedTestEmail(
         testEmail,

@@ -240,8 +240,8 @@ memilihnya secara eksplisit. Registrasi publik wajib menetapkan role
 `customer`; akun `admin` hanya dibuat melalui proses provisioning terproteksi.
 Tidak ada akun admin, token, ataupun data contoh di migration.
 
-`users.password_hash` dibatasi ke format hash bcrypt; implementasi autentikasi
-nanti menggunakan `bcryptjs`, tidak menyimpan password plaintext. `User` dan
+`users.password_hash` dibatasi ke format hash bcrypt; register dan login
+menggunakan `bcryptjs`, tidak menyimpan password plaintext. `User` dan
 `RefreshToken` mengecualikan `passwordHash` dan `tokenHash` dari scope/query
 serta JSON serialization standar. Service/DTO tetap wajib membatasi response,
 terutama bila data sensitif diambil memakai query unscoped atau melalui raw
@@ -251,8 +251,9 @@ Refresh token disimpan hanya sebagai hash SHA-256 lowercase 64-digit hex,
 dengan `family_id` untuk mengelompokkan rotasi. Token harus dirotasi pada
 setiap penggunaan; logout mencabut token terkait. Jika token yang sudah
 diganti digunakan kembali, backend harus dapat mencabut seluruh family.
-Access JWT berumur pendek dan tidak disimpan di database. Refresh token
-nantinya dikirim melalui cookie HttpOnly, Secure di production, dan SameSite
+Login menerbitkan access JWT berumur pendek yang tidak disimpan di database.
+Refresh token nantinya dikirim melalui cookie HttpOnly, Secure di production,
+dan SameSite
 yang sesuai; endpoint perubahan state perlu proteksi CSRF. Rate limiting,
 pembatasan percobaan login, pemeriksaan status akun, serta otorisasi role
 diterapkan pada layer API/service. Migration 9 sendiri belum membuat token
@@ -265,7 +266,7 @@ inisialisasi eksplisit dan pengujian.
 Profile dan refresh token terhapus CASCADE saat user dihapus. Relasi token
 pengganti menggunakan self-reference SET NULL agar penghapusan token tidak
 menghapus rangkaian token lain. Migration ini hanya menyiapkan struktur data;
-belum membuat endpoint atau fitur autentikasi API.
+endpoint autentikasi didokumentasikan terpisah di bawah ini.
 
 Migration 10 menambahkan `email_verification_tokens` dan
 `password_reset_tokens`. Keduanya hanya menyimpan hash SHA-256 lowercase 64
@@ -340,10 +341,8 @@ Content-Type: application/json
 Verifikasi berhasil merespons `200`; registrasi merespons `201` dengan DTO
 customer dan indikator pengiriman email, tanpa hash/password/token. Resend
 selalu merespons `202` dengan pesan generik. Token verification yang salah,
-kedaluwarsa, atau sudah digunakan ditolak. Ketiga endpoint memiliki rate limit
-per IP: register 5, verify 10, resend 3 request per 15 menit. Store bawaan
-berada di memori proses; deployment multi-instance perlu shared rate-limit
-store agar batasnya konsisten.
+kedaluwarsa, atau sudah digunakan ditolak. Endpoint Phase 1 memiliki rate
+limit per IP: register 5, verify 10, resend 3 request per 15 menit.
 
 Environment backend (isi `server/.env`, jangan commit secret):
 
@@ -354,6 +353,12 @@ Environment backend (isi `server/.env`, jangan commit secret):
   jaringan tidak tepercaya; ini memastikan rate limit memakai IP client yang
   benar.
 - `BCRYPT_SALT_ROUNDS`: cost bcrypt, default `12`.
+- `LOGIN_MAX_FAILED_ATTEMPTS`: kegagalan per akun sebelum lockout, default `5`,
+  rentang `1`–`20`.
+- `LOGIN_LOCKOUT_DURATION_MINUTES`: durasi lockout, default `15` menit, rentang
+  `1`–`1440`.
+- `JWT_ACCESS_EXPIRES_IN`: umur access JWT dalam detik, default `900` (15 menit),
+  rentang `60`–`86400`.
 - `EMAIL_VERIFICATION_EXPIRES_IN_HOURS`: default `24`, rentang `1`–`168`.
 - `FRONTEND_URL`: origin frontend HTTP/HTTPS, digunakan untuk CORS dan link
   `/verify-email?token=...`.
@@ -361,13 +366,15 @@ Environment backend (isi `server/.env`, jangan commit secret):
   `SMTP_FROM`: seluruh konfigurasi SMTP harus diisi bersama; port default
   `587`. Tanpa konfigurasi SMTP, akun tetap dibuat tetapi response registrasi
   secara eksplisit menandai email belum terkirim.
-- `JWT_ACCESS_SECRET`: placeholder opsional untuk fase login berikutnya; belum
-  digunakan oleh API ini.
+- `JWT_ACCESS_SECRET`: wajib saat aplikasi menginisialisasi login; secret acak
+  minimum 32 byte. Buat nilai baru untuk setiap environment, jangan gunakan
+  placeholder dari `.env.example`.
 
 CORS dibatasi ke origin `FRONTEND_URL` (bukan wildcard) dengan credentials
-aktif. Konfigurasikan HTTPS di production pada server/reverse proxy. Tidak ada
-login, JWT, refresh rotation, logout, reset-password endpoint, provisioning
-admin, atau fitur frontend pada fase ini. Migration tidak dijalankan otomatis.
+aktif. Konfigurasikan HTTPS di production pada server/reverse proxy. Login
+belum membuat refresh token, rotation, logout, reset-password, provisioning
+admin, authorization middleware, atau fitur frontend. Migration tidak
+dijalankan otomatis.
 
 Menjalankan dan menguji backend dari folder `server`:
 
@@ -406,7 +413,7 @@ Jalankan test dengan environment berikut di shell (test runner tidak memuat
 - `AUTH_TEST_EMAIL_CONFIRMATION`: nilai yang sama persis dengan
   `AUTH_TEST_EMAIL` sebagai konfirmasi penerima.
 - Konfigurasi `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
-  `SMTP_PASS`, `SMTP_FROM`, dan `FRONTEND_URL` yang valid.
+  `SMTP_PASS`, `SMTP_FROM`, `FRONTEND_URL`, dan `JWT_ACCESS_SECRET` yang valid.
 
 Kemudian jalankan `npm run test:integration`. Tanpa opt-in eksplisit suite
 berstatus skipped; opt-in tanpa konfigurasi lengkap akan gagal dengan nama
@@ -455,7 +462,8 @@ Contoh Postman manual (gunakan alamat test yang Anda kendalikan):
    Sebelum verifikasi, user harus `pending_verification`; setelahnya harus
    `active`, `email_verified_at` dan token `used_at` harus terisi. Pastikan
    `hash_format_ok` benar; jangan menyalin hash/token ke log atau laporan.
-6. Login belum termasuk fase ini dan tidak perlu diuji.
+6. Untuk login, lihat bagian Authentication Phase 2 di bawah; lakukan hanya
+   setelah status user `active`.
 
 Checklist sebelum integration test:
 
@@ -463,8 +471,144 @@ Checklist sebelum integration test:
       tabel `users`, `user_profiles`, dan `email_verification_tokens` sudah ada.
 - [ ] `AUTH_TEST_DATABASE_CONFIRMATION` diisi dengan marker yang tepat dan
       `AUTH_TEST_EMAIL_CONFIRMATION` cocok dengan inbox yang Anda kuasai.
+- [ ] `JWT_ACCESS_SECRET` berisi secret test acak minimum 32 byte.
 - [ ] SMTP host/port/TLS/auth/from sesuai provider dan pengiriman diarahkan
       hanya ke inbox test tersebut.
 - [ ] Hasil `npm test`, `npm run build`, dan `npx tsc --noEmit` lulus.
 - [ ] `npm run test:integration` dijalankan hanya setelah semua prasyarat di atas
       dipastikan; tidak ada migration yang dijalankan.
+
+### Authentication Phase 2: Login API
+
+Endpoint `POST /api/auth/login` menerima:
+
+```json
+{
+  "email": "customer@example.com",
+  "password": "password-yang-digunakan-saat-register"
+}
+```
+
+Email di-trim dan dinormalisasi menjadi lowercase; password tidak di-trim.
+Hanya akun `active` dengan `email_verified_at` terisi yang dapat login. Email
+tidak terdaftar, password salah, akun belum verified, status nonaktif, atau
+lockout semuanya menghasilkan HTTP `401` dan pesan identik:
+
+```json
+{ "status": "error", "message": "Invalid email or password." }
+```
+
+Response sukses `200`:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "access_token": "<JWT>",
+    "token_type": "Bearer",
+    "expires_in": 900,
+    "user": {
+      "id": "<user-uuid>",
+      "email": "customer@example.com",
+      "role": "customer",
+      "profile": { "full_name": "Nama Customer" }
+    }
+  }
+}
+```
+
+Access token memakai HS256 dan payload hanya berisi `sub`, `role`, `iat`, dan
+`exp`; token tidak disimpan di database. DTO tidak menyertakan password hash,
+refresh token, verification/reset token, atau field lockout. `JWT_ACCESS_SECRET`
+wajib dikonfigurasi agar aplikasi menginisialisasi route login; nilainya harus
+acak dan minimal 32 byte. `.env.example` sengaja membiarkannya kosong. Buat
+secret lokal baru, misalnya dengan:
+
+```sh
+node -p "require('node:crypto').randomBytes(32).toString('hex')"
+```
+
+Simpan hanya di `server/.env` atau secret manager; jangan commit atau log
+secret. `JWT_ACCESS_EXPIRES_IN` adalah durasi dalam detik, default `900` (15
+menit), rentang konfigurasi `60`–`86400`.
+
+Lockout akun default setelah 5 percobaan gagal selama 15 menit. Konfigurasi:
+`LOGIN_MAX_FAILED_ATTEMPTS` (default 5, rentang 1–20) dan
+`LOGIN_LOCKOUT_DURATION_MINUTES` (default 15, rentang 1–1440). Counter
+`failed_login_attempts` diperbarui dalam transaction yang mengunci row user,
+agar increment dari request bersamaan tidak hilang. Saat lockout expired,
+counter direset sebelum percobaan berikutnya; login berhasil mengosongkan
+counter/lockout dan mengisi `last_login_at`. Rate limit login terpisah adalah 5
+request per IP per 15 menit; store rate limit saat ini per proses, sehingga
+deployment multi-instance memerlukan shared store.
+
+`npm test` menjalankan test Phase 1 dan login. Test login menguji service,
+JWT, sanitasi DTO, lockout, counter bersamaan, dan rate limiter menggunakan fake
+persistence; ini bukan bukti transaksi PostgreSQL nyata. Integration test tetap
+opt-in seperti di atas dan memerlukan database khusus serta inbox test.
+
+### Authentication Phase 2: Login API
+
+Endpoint: `POST /api/auth/login`.
+
+Request:
+
+```json
+{
+  "email": "customer@example.com",
+  "password": "password-yang-digunakan-saat-register"
+}
+```
+
+Email dinormalisasi ke lowercase dan password tidak di-trim. Hanya user
+berstatus `active` dengan `email_verified_at` terisi yang dapat login. Akun
+pending, suspended, disabled, locked, email yang tidak terdaftar, dan password
+yang salah mendapat `401` dengan pesan yang sama:
+
+```json
+{ "status": "error", "message": "Invalid email or password." }
+```
+
+Success response `200`:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "access_token": "<JWT>",
+    "token_type": "Bearer",
+    "expires_in": 900,
+    "user": {
+      "id": "<user-uuid>",
+      "email": "customer@example.com",
+      "role": "customer",
+      "profile": { "full_name": "Nama Customer" }
+    }
+  }
+}
+```
+
+JWT ditandatangani dengan HS256 dan payload hanya berisi `sub`, `role`, `iat`,
+dan `exp`; access token tidak disimpan di database. Response tidak memuat
+password hash maupun field lockout internal. `JWT_ACCESS_SECRET` wajib ada
+ketika aplikasi menginisialisasi route login dan minimal 32 byte. Buat nilai
+lokal baru, misalnya dengan `node -p
+"require('node:crypto').randomBytes(32).toString('hex')"`, lalu simpan hanya di
+`server/.env` atau secret manager. Jangan commit atau mencetak secret ke log.
+`JWT_ACCESS_EXPIRES_IN` adalah durasi detik, default 900 (15 menit), batas
+konfigurasi 60–86400 detik.
+
+`LOGIN_MAX_FAILED_ATTEMPTS` default 5 (rentang 1–20) dan
+`LOGIN_LOCKOUT_DURATION_MINUTES` default 15 (rentang 1–1440). Counter
+`failed_login_attempts` diperbarui dalam transaksi dengan row lock agar
+percobaan bersamaan tidak kehilangan increment. Saat lockout kedaluwarsa,
+counter direset sebelum percobaan berikutnya; login berhasil mengosongkan
+counter/lockout dan mengisi `last_login_at`. Login juga dibatasi 5 request per
+IP per 15 menit. Rate limiter masih memakai memory store per proses; untuk
+multi-instance gunakan shared store.
+
+Jalankan `npm test` untuk unit test Phase 1 dan login. Test login memakai fake
+persistence untuk status/counter/concurrency dan memverifikasi JWT secara
+lokal; test tersebut bukan bukti transaksi PostgreSQL nyata. Integration
+testing PostgreSQL/SMTP tetap opt-in seperti bagian sebelumnya dan tidak
+dijalankan tanpa database khusus test serta inbox yang dikonfirmasi.

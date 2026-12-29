@@ -6,6 +6,11 @@ export interface RegisterRequest {
   password: string;
 }
 
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
 export type ParseResult<T> =
   | { success: true; value: T }
   | { success: false; errors: string[] };
@@ -105,6 +110,31 @@ export function parseEmailRequest(
   return errors.length > 0
     ? { success: false, errors }
     : { success: true, value: { email } };
+}
+
+export function parseLoginRequest(body: unknown): ParseResult<LoginRequest> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const errors: string[] = [];
+  if (!hasOnlyKeys(body, ["email", "password"])) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
+  const password = typeof body.password === "string" ? body.password : "";
+
+  if (!email || !isValidEmail(email)) {
+    errors.push("email must be a valid email address.");
+  }
+  if (password.length === 0) {
+    errors.push("password is required.");
+  }
+
+  return errors.length > 0
+    ? { success: false, errors }
+    : { success: true, value: { email, password } };
 }
 
 export function parseVerifyEmailRequest(

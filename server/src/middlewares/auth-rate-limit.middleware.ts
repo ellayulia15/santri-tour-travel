@@ -16,5 +16,6 @@ function createAuthRateLimiter(limit: number) {
 }
 
 export const registerRateLimiter = createAuthRateLimiter(5);
+export const loginRateLimiter = createAuthRateLimiter(5);
 export const verifyEmailRateLimiter = createAuthRateLimiter(10);
 export const resendVerificationRateLimiter = createAuthRateLimiter(3);
