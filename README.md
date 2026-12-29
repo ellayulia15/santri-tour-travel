@@ -120,3 +120,17 @@ Model TypeScript lokasi/rute/tol berada di
 `initializeLocationRouteTollModels(sequelize)` untuk mendaftarkannya.
 Gunakan `createRouteCacheKey` dari `server/src/utils/route-cache-key.ts` untuk
 membuat kunci berdasarkan koordinat, provider, dan profile.
+
+Migration biaya operasional mendefinisikan `vehicle_operational_settings`,
+`parking_rates`, `crew_types`, `crew_allowance_rates`, dan
+`operational_cost_settings`. Migration hanya membuat struktur tanpa tarif atau
+nilai konfigurasi contoh. Periode tarif menggunakan tanggal akhir inklusif;
+exclusion constraint mencegah periode aktif yang tumpang tindih untuk jenis
+kru dan kategori yang sama. Tarif kategori-spesifik diprioritaskan daripada
+tarif umum, lalu tarif umum digunakan sebagai fallback. Gunakan
+`findApplicableCrewAllowanceRate` dari
+`server/src/models/operational-cost.models.ts` untuk menerapkan prioritas itu.
+Model operasional didaftarkan setelah model kendaraan dan lokasi melalui
+`initializeOperationalCostModels(sequelize)`. Migration menggunakan
+`btree_gist` yang sudah tersedia dari migration master kendaraan dan tidak
+membuat atau menghapus extension tersebut.
