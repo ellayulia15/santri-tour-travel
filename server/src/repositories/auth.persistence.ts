@@ -9,6 +9,7 @@ import {
 import { getSequelize } from "../config/database.js";
 import {
   EmailVerificationToken,
+  PasswordResetToken,
   RefreshToken,
   User,
   UserProfile,
@@ -33,6 +34,10 @@ export interface CreatedCustomer {
 export interface VerificationRecipient {
   email: string;
   fullName: string;
+}
+
+export interface PasswordResetRecipient {
+  email: string;
 }
 
 export interface LoginCandidate {
@@ -97,7 +102,21 @@ export interface LoginPersistence {
     userId: string,
     now: Date,
     refreshToken: NewRefreshToken,
+    expectedPasswordHash: string,
   ): Promise<LoginUser | null>;
+}
+
+export interface PasswordResetPersistence {
+  replacePasswordResetToken(
+    email: string,
+    tokenHash: string,
+    expiresAt: Date,
+  ): Promise<PasswordResetRecipient | null>;
+  resetPassword(
+    tokenHash: string,
+    passwordHash: string,
+    now: () => Date,
+  ): Promise<boolean>;
 }
 
 export interface RefreshTokenPersistence {
@@ -135,6 +154,7 @@ export class SequelizeAuthPersistence
   implements
     AuthPersistence,
     LoginPersistence,
+    PasswordResetPersistence,
     RefreshTokenPersistence,
     AuthenticatedUserPersistence
 {
@@ -287,6 +307,112 @@ export class SequelizeAuthPersistence
     });
   }
 
+  async replacePasswordResetToken(
+    email: string,
+    tokenHash: string,
+    expiresAt: Date,
+  ): Promise<PasswordResetRecipient | null> {
+    return getSequelize().transaction(async (transaction) => {
+      const user = await User.unscoped().findOne({
+        where: {
+          [Op.and]: [
+            emailEquals(email),
+            { status: "active", emailVerifiedAt: { [Op.not]: null } },
+          ],
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!user) {
+        return null;
+      }
+
+      await PasswordResetToken.unscoped().destroy({
+        where: { userId: user.id, usedAt: null },
+        transaction,
+      });
+
+      await PasswordResetToken.create(
+        {
+          userId: user.id,
+          tokenHash,
+          expiresAt,
+        },
+        { transaction },
+      );
+
+      return { email: user.email };
+    });
+  }
+
+  async resetPassword(
+    tokenHash: string,
+    passwordHash: string,
+    now: () => Date,
+  ): Promise<boolean> {
+    return getSequelize().transaction(async (transaction) => {
+      const candidate = await PasswordResetToken.unscoped().findOne({
+        where: { tokenHash },
+        attributes: ["id", "userId"],
+        transaction,
+      });
+      if (!candidate) {
+        return false;
+      }
+
+      const user = await User.unscoped().findByPk(candidate.userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!user) {
+        return false;
+      }
+
+      const token = await PasswordResetToken.unscoped().findByPk(candidate.id, {
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (
+        !token ||
+        token.userId !== user.id ||
+        token.tokenHash !== tokenHash ||
+        token.usedAt
+      ) {
+        return false;
+      }
+
+      const resetAt = now();
+      if (token.expiresAt <= resetAt) {
+        return false;
+      }
+
+      if (user.status !== "active" || !user.emailVerifiedAt) {
+        await token.update({ usedAt: resetAt }, { transaction });
+        return false;
+      }
+
+      await user.update(
+        { passwordHash, passwordChangedAt: resetAt },
+        { transaction },
+      );
+      await token.update({ usedAt: resetAt }, { transaction });
+      await RefreshToken.unscoped().update(
+        { revokedAt: resetAt },
+        {
+          where: {
+            userId: user.id,
+            revokedAt: null,
+            expiresAt: { [Op.gt]: resetAt },
+          },
+          transaction,
+        },
+      );
+
+      return true;
+    });
+  }
+
   async findLoginCandidate(
     email: string,
     now: Date,
@@ -381,6 +507,7 @@ export class SequelizeAuthPersistence
     userId: string,
     now: Date,
     refreshToken: NewRefreshToken,
+    expectedPasswordHash: string,
   ): Promise<LoginUser | null> {
     return getSequelize().transaction(async (transaction) => {
       const user = await User.unscoped().findByPk(userId, {
@@ -391,6 +518,7 @@ export class SequelizeAuthPersistence
         !user ||
         user.status !== "active" ||
         !user.emailVerifiedAt ||
+        user.passwordHash !== expectedPasswordHash ||
         (user.lockedUntil && user.lockedUntil > now)
       ) {
         return null;

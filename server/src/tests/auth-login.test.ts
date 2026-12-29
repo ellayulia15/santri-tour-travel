@@ -95,11 +95,13 @@ class FakeLoginPersistence implements LoginPersistence {
     _userId: string,
     now: Date,
     refreshToken: NewRefreshToken,
+    expectedPasswordHash: string,
   ): Promise<LoginUser | null> {
     if (
       !this.candidate ||
       this.candidate.status !== "active" ||
       !this.candidate.emailVerifiedAt ||
+      this.candidate.passwordHash !== expectedPasswordHash ||
       (this.lockedUntil && this.lockedUntil > now)
     ) {
       return null;
@@ -245,6 +247,29 @@ test("wrong password and unknown email return the same generic failure", async (
     missingUser.service.login("missing@example.com", "wrong-password"),
   );
   assert.equal(missingUser.persistence.failureWrites, 0);
+});
+
+test("login cannot create a session if password reset changed the hash during verification", async () => {
+  const { service, persistence } = await createLoginFixture();
+  const replacementHash = await bcrypt.hash(
+    "password-after-reset",
+    testConfig.bcryptSaltRounds,
+  );
+  const completeLogin = persistence.completeSuccessfulLogin.bind(persistence);
+  persistence.completeSuccessfulLogin = async (...args) => {
+    if (persistence.candidate) {
+      persistence.candidate = {
+        ...persistence.candidate,
+        passwordHash: replacementHash,
+      };
+    }
+    return completeLogin(...args);
+  };
+
+  await expectGenericLoginFailure(
+    service.login("customer@example.com", correctPassword),
+  );
+  assert.equal(persistence.storedRefreshToken, undefined);
 });
 
 test("unverified and non-active account statuses are rejected generically", async () => {

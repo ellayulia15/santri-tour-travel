@@ -60,6 +60,13 @@ const emailVerificationExpiresInHours = parseInteger(
   1,
   168,
 );
+const passwordResetExpiresInMinutes = parseInteger(
+  "PASSWORD_RESET_EXPIRES_IN_MINUTES",
+  process.env.PASSWORD_RESET_EXPIRES_IN_MINUTES,
+  30,
+  1,
+  1440,
+);
 
 const frontendUrlValue = optionalString("FRONTEND_URL");
 let frontendUrl: string | undefined;
@@ -232,6 +239,7 @@ export const env = {
   jwtAccessExpiresIn,
   jwtRefreshExpiresInDays,
   emailVerificationExpiresInHours,
+  passwordResetExpiresInMinutes,
   frontendUrl,
   corsAllowedOrigins,
   refreshCookie: {

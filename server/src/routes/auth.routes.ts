@@ -4,6 +4,10 @@ import {
   resendVerification,
   verifyEmail,
 } from "../controllers/auth.controller.js";
+import {
+  forgotPassword,
+  resetPassword,
+} from "../controllers/password-reset.controller.js";
 import { getCurrentUser } from "../controllers/current-user.controller.js";
 import { createLoginController } from "../controllers/login.controller.js";
 import {
@@ -18,9 +22,11 @@ import { LoginService } from "../services/login.service.js";
 import { RefreshTokenService } from "../services/refresh-token.service.js";
 import {
   loginRateLimiter,
+  forgotPasswordRateLimiter,
   logoutRateLimiter,
   refreshRateLimiter,
   registerRateLimiter,
+  resetPasswordRateLimiter,
   resendVerificationRateLimiter,
   verifyEmailRateLimiter,
 } from "../middlewares/auth-rate-limit.middleware.js";
@@ -67,6 +73,12 @@ authRouter.post(
 
 authRouter.post("/register", registerRateLimiter, register);
 authRouter.post("/verify-email", verifyEmailRateLimiter, verifyEmail);
+authRouter.post(
+  "/forgot-password",
+  forgotPasswordRateLimiter,
+  forgotPassword,
+);
+authRouter.post("/reset-password", resetPasswordRateLimiter, resetPassword);
 authRouter.post(
   "/resend-verification",
   resendVerificationRateLimiter,
