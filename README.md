@@ -278,16 +278,16 @@ penggunaan harus ditandai secara atomik dalam transaction setelah memeriksa
 
 Unique partial index per `user_id` untuk baris `used_at IS NULL` membatasi
 token belum terpakai per user. Saat mengirim ulang verification atau
-menerbitkan reset token baru, service harus menghapus token lama/expired dalam
+menerbitkan reset token baru, service menghapus token lama/expired dalam
 transaction sebelum membuat token baru. Saat verification berhasil, service
-harus dalam transaction yang sama mengisi `users.email_verified_at` dan
+melakukan transaction yang sama untuk mengisi `users.email_verified_at` dan
 menandai token terpakai. Setelah reset password berhasil, service harus dalam
 transaction yang sama memperbarui password, menandai token reset terpakai, dan
 mencabut semua `refresh_tokens` user. Kedua tabel
 token terhapus CASCADE saat user dihapus. Hash token juga dikecualikan dari
 default scope dan JSON serialization model; DTO/service tetap wajib mencegah
-hash masuk ke response. Migration ini belum membuat email/reset endpoint atau
-service.
+hash masuk ke response. Migration ini hanya menyediakan schema; endpoint dan
+service password reset dijelaskan pada Authentication Phase 5.
 
 ### Authentication Phase 1: register dan verifikasi email
 
@@ -553,9 +553,10 @@ counter/lockout dan mengisi `last_login_at`. Rate limit login terpisah adalah 5
 request per IP per 15 menit; store rate limit saat ini per proses, sehingga
 deployment multi-instance memerlukan shared store.
 
-`npm test` menjalankan test Phase 1–4. Test memakai fake persistence untuk
+`npm test` menjalankan test Phase 1–5. Test memakai fake persistence untuk
 service, JWT, cookie, lockout, rotasi/reuse concurrency, autentikasi, role,
-CSRF, CORS, dan rate limiting; ini bukan bukti transaksi PostgreSQL nyata.
+CSRF, CORS, password reset, dan rate limiting; ini bukan bukti transaksi
+PostgreSQL nyata.
 Integration test tetap opt-in seperti di atas dan memerlukan database khusus
 serta inbox test.
 
@@ -697,3 +698,67 @@ Access JWT stateless tidak dicabut oleh logout dan tetap berlaku hingga expiry
 pendeknya, tetapi pemeriksaan user/status/role database tetap dilakukan setiap
 request terlindungi. Jika database tidak tersedia, request terlindungi gagal
 secara eksplisit dan tidak melanjutkan ke handler.
+
+### Authentication Phase 5: Password reset
+
+Password reset self-service menyediakan dua endpoint:
+
+```http
+POST /api/auth/forgot-password
+Content-Type: application/json
+
+{ "email": "customer@example.com" }
+```
+
+`forgot-password` menormalisasi email, lalu hanya menerbitkan token untuk user
+berstatus `active` dan sudah terverifikasi. Response `202` selalu generik untuk
+alamat terdaftar/tidak terdaftar. Jika memenuhi kebijakan, API menghasilkan
+token acak 256-bit, menyimpan hanya hash SHA-256, menghapus token reset lama
+yang belum dipakai dalam transaction, lalu mengirim email setelah commit.
+Token mentah hanya terdapat pada link email dan tidak dikirim ke response atau
+log. Jika pengiriman gagal, endpoint tetap menggunakan response generik agar
+tidak mengungkap keberadaan akun; server mencatat kegagalan dengan pesan aman.
+
+Email mengarah ke
+`FRONTEND_URL/reset-password?token=<token>` dan berisi versi HTML serta text.
+Frontend nantinya harus mengambil token dari URL dan mengirim:
+
+```http
+POST /api/auth/reset-password
+Content-Type: application/json
+
+{
+  "token": "<token-dari-link-email>",
+  "password": "<password-baru>",
+  "confirm_password": "<password-baru>"
+}
+```
+
+Password harus minimal 8 karakter, maksimal 72 byte UTF-8, dan cocok dengan
+`confirm_password`. Token reset sekali pakai; request token tidak dikenal,
+expired, sudah dipakai, atau akun yang tidak lagi memenuhi kebijakan reset
+ditolak secara generik. Reset password, penandaan token terpakai, dan pencabutan
+semua refresh token aktif milik user dilakukan dalam satu transaction yang
+mengunci row user dan token. Request bersamaan tidak dapat memakai token yang
+sama dua kali. Reset tidak mengubah email/role, tidak mengaktifkan akun, tidak
+menerbitkan JWT, dan tidak otomatis login.
+
+`PASSWORD_RESET_EXPIRES_IN_MINUTES` mengatur masa berlaku token (default 30
+menit, rentang 1–1440). `forgot-password` dibatasi 5 request per IP per 15 menit
+dan `reset-password` 10 request per IP per 15 menit; limiter memakai memory
+store per proses, sehingga deployment multi-instance memerlukan shared store.
+Kedua endpoint tidak menggunakan cookie, dan token reset dikirim melalui body
+atas HTTPS pada production. Jangan mencatat link/token atau password.
+
+Semua refresh token yang aktif dicabut setelah reset. Access JWT yang sudah
+diterbitkan tidak dapat dicabut dengan desain saat ini dan tetap berlaku sampai
+expiry pendeknya; klien perlu membuang access token yang disimpan di memori
+setelah reset. Tidak ada endpoint reset yang diprakarsai admin. Tidak ada
+migration atau perubahan schema pada fase ini.
+
+`npm test` mencakup validasi, hash-only persistence, email/reset flow,
+enumeration-safe response, expiry, user eligibility, one-time/concurrent use,
+rollback behavior, refresh revocation, rate limiting, dan race antara login
+serta reset. Fake persistence tidak membuktikan transaksi PostgreSQL nyata;
+`npm run test:integration` tetap opt-in dan konfigurasi suite yang ada menguji
+alur Phase 1, bukan real SMTP/database password reset.

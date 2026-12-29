@@ -107,6 +107,7 @@ export class LoginService {
             this.config.jwtRefreshExpiresInDays * 24 * 60 * 60 * 1000,
         ),
       },
+      candidate.passwordHash,
     );
     if (!user) {
       throw new HttpError(401, genericLoginFailure);

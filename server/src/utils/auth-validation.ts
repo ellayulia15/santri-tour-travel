@@ -1,4 +1,5 @@
 import validator from "validator";
+import { isVerificationToken } from "./auth-token.js";
 
 export interface RegisterRequest {
   fullName: string;
@@ -9,6 +10,12 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string;
   password: string;
+}
+
+export interface PasswordResetRequest {
+  token: string;
+  password: string;
+  confirmPassword: string;
 }
 
 export type ParseResult<T> =
@@ -150,11 +157,46 @@ export function parseVerifyEmailRequest(
   }
 
   const token = typeof body.token === "string" ? body.token : "";
-  if (!/^[0-9a-f]{64}$/.test(token)) {
+  if (!isVerificationToken(token)) {
     errors.push("token must be a valid verification token.");
   }
 
   return errors.length > 0
     ? { success: false, errors }
     : { success: true, value: { token } };
+}
+
+export function parsePasswordResetRequest(
+  body: unknown,
+): ParseResult<PasswordResetRequest> {
+  if (!isRecord(body)) {
+    return { success: false, errors: ["Request body must be an object."] };
+  }
+
+  const errors: string[] = [];
+  if (!hasOnlyKeys(body, ["token", "password", "confirm_password"])) {
+    errors.push("Request contains unsupported fields.");
+  }
+
+  const token = typeof body.token === "string" ? body.token : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  const confirmPassword =
+    typeof body.confirm_password === "string" ? body.confirm_password : "";
+
+  if (!isVerificationToken(token)) {
+    errors.push("token must be a valid password reset token.");
+  }
+  if ([...password].length < 8) {
+    errors.push("password must be at least 8 characters.");
+  }
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    errors.push("password must be at most 72 bytes.");
+  }
+  if (password !== confirmPassword) {
+    errors.push("password and confirm_password must match.");
+  }
+
+  return errors.length > 0
+    ? { success: false, errors }
+    : { success: true, value: { token, password, confirmPassword } };
 }

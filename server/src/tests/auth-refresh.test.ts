@@ -136,8 +136,13 @@ class FakeSessionPersistence
     userId: string,
     now: Date,
     refreshToken: NewRefreshToken,
+    expectedPasswordHash: string,
   ): Promise<LoginUser | null> {
-    if (userId !== this.userId || this.userStatus !== "active") {
+    if (
+      userId !== this.userId ||
+      this.userStatus !== "active" ||
+      this.userPasswordHash !== expectedPasswordHash
+    ) {
       return null;
     }
     this.lastLoginAt = now;
