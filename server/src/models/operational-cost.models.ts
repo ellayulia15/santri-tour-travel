@@ -16,6 +16,7 @@ import {
 } from "./vehicle-master.models.js";
 import { Location } from "./location-route-toll.models.js";
 import type { FuelType } from "./vehicle-master.models.js";
+import type { TollVehicleClass } from "./location-route-toll.models.js";
 
 const chargingTypes = ["per_visit", "per_day"] as const;
 
@@ -121,6 +122,19 @@ export class OperationalCostSetting extends Model<
   declare isActive: CreationOptional<boolean>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
+}
+
+export class VehicleTollClassMapping extends Model<
+  InferAttributes<VehicleTollClassMapping>,
+  InferCreationAttributes<VehicleTollClassMapping>
+> {
+  declare id: CreationOptional<string>;
+  declare vehicleTypeId: ForeignKey<VehicleType["id"]>;
+  declare vehicleClass: TollVehicleClass;
+  declare isActive: CreationOptional<boolean>;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
+  declare vehicleType?: NonAttribute<VehicleType>;
 }
 
 export function initializeOperationalCostModels(
@@ -294,6 +308,34 @@ export function initializeOperationalCostModels(
     },
   );
 
+  VehicleTollClassMapping.init(
+    {
+      id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
+      vehicleTypeId: {
+        type: DataTypes.UUID,
+        allowNull: false,
+        field: "vehicle_type_id",
+      },
+      vehicleClass: {
+        type: DataTypes.ENUM("I", "II", "III", "IV", "V"),
+        allowNull: false,
+        field: "vehicle_class",
+      },
+      isActive: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+      },
+      ...timestampAttributes(),
+    },
+    {
+      sequelize,
+      tableName: "vehicle_toll_class_mappings",
+      timestamps: true,
+      underscored: true,
+    },
+  );
+
   VehicleType.hasOne(VehicleOperationalSetting, {
     foreignKey: "vehicleTypeId",
     as: "operationalSetting",
@@ -353,6 +395,18 @@ export function initializeOperationalCostModels(
   CrewAllowanceRate.belongsTo(VehicleCategory, {
     foreignKey: "vehicleCategoryId",
     as: "vehicleCategory",
+    onDelete: "RESTRICT",
+    onUpdate: "CASCADE",
+  });
+  VehicleType.hasMany(VehicleTollClassMapping, {
+    foreignKey: "vehicleTypeId",
+    as: "tollClassMappings",
+    onDelete: "RESTRICT",
+    onUpdate: "CASCADE",
+  });
+  VehicleTollClassMapping.belongsTo(VehicleType, {
+    foreignKey: "vehicleTypeId",
+    as: "vehicleType",
     onDelete: "RESTRICT",
     onUpdate: "CASCADE",
   });

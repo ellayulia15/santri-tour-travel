@@ -7,8 +7,9 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "tsx --test src/tests/auth-phase1.test.ts src/tests/auth-login.test.ts src/tests/auth-refresh.test.ts src/tests/auth-middleware.test.ts src/tests/auth-password-reset.test.ts src/tests/auth-change-password.test.ts src/tests/vehicle-api.test.ts src/tests/location-route-toll.test.ts",
+    "test": "tsx --test src/tests/auth-phase1.test.ts src/tests/auth-login.test.ts src/tests/auth-refresh.test.ts src/tests/auth-middleware.test.ts src/tests/auth-password-reset.test.ts src/tests/auth-change-password.test.ts src/tests/vehicle-api.test.ts src/tests/location-route-toll.test.ts src/tests/operational-cost.test.ts",
     "test:integration": "tsx --test src/tests/auth-phase1.integration.test.ts",
+    "test:integration:operational-cost": "tsx --test src/tests/operational-cost.integration.test.ts",
     "db:migrate": "sequelize-cli db:migrate --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models",
     "db:migrate:undo": "sequelize-cli db:migrate:undo --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models",
     "db:migrate:status": "sequelize-cli db:migrate:status --config database/config/config.cjs --migrations-path database/migrations --seeders-path database/seeders --models-path database/models"
