@@ -222,6 +222,76 @@ Model operasional didaftarkan setelah model kendaraan dan lokasi melalui
 `btree_gist` yang sudah tersedia dari migration master kendaraan dan tidak
 membuat atau menghapus extension tersebut.
 
+### Operational Cost API
+
+Tidak ada endpoint publik untuk konfigurasi biaya operasional. Calculator
+nanti harus memperoleh tarif dan konsumsi BBM dari service internal, bukan
+menerima harga dari frontend. Endpoint admin berikut berada di bawah
+`/api/admin` dan memerlukan access JWT admin:
+
+- `/vehicle-operational-settings` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+- `/fuel-prices` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+- `/parking-rates` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+- `/crew-types` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+- `/crew-allowance-rates` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+- `/operational-cost-settings` — `GET`, `GET/:id`, `PATCH/:id`
+- `/vehicle-toll-class-mappings` — `GET`, `POST`, `GET/:id`, `PATCH/:id`, `DELETE/:id`
+
+DELETE hanya mengarsipkan dengan `is_active=false`; tidak tersedia DELETE untuk
+pengaturan biaya yang hanya dapat diperbarui, maupun untuk tarif historis yang
+dirujuk. Tarif menggunakan batas akhir inklusif dan `effective_to=null` berarti
+tanpa batas akhir. Database exclusion constraint mencegah overlap aktif pada
+harga BBM, allowance kru, dan lingkup tarif parkir; konflik menjadi HTTP `409`.
+Tarif parkir dengan lingkup paling spesifik (lokasi dan kategori) didahulukan,
+diikuti lingkup lokasi, kategori, lalu global. Allowance kategori-spesifik
+mendahului allowance umum. `operational_cost_settings.value` adalah DECIMAL,
+bukan JSONB; API hanya dapat memperbarui nilai/description/status dari key yang
+sudah ada tanpa mengganti key atau unit.
+
+Kolom biaya parkir dan allowance lama pada `vehicle_operational_settings`
+dipertahankan hanya untuk kompatibilitas data admin dan tidak menjadi fallback
+Calculator. Service internal hanya mengambil jenis/konsumsi BBM, buffer,
+tarif BBM yang berlaku, tarif parkir/allowance yang berlaku, dan mapping tol
+eksplisit. Mapping Vehicle Type ke kelas tol I–V dikelola terpisah; tidak ada
+default atau tebakan berdasarkan nama/kapasitas kendaraan. CRUD toll routes,
+segments, dan rates tetap berada pada Location & Route API.
+`calculateBuffer` saat ini hanya helper aritmetika atas subtotal yang diberikan;
+helper belum memastikan subtotal berisi BBM, tol, parkir, dan allowance saja,
+serta belum mengecualikan harga rental. Hasil dibulatkan half-up ke dua angka
+desimal dan dibatasi ke DECIMAL(14,2). Keputusan buffer baru dapat dianggap
+terpenuhi setelah Calculator menggabungkan komponen yang disetujui tersebut.
+
+Migration tambahan
+`20261229220000-add-parking-rate-overlap-constraints.cjs` menambahkan
+exclusion constraint tarif parkir untuk setiap lingkup nullable.
+`20261229221000-create-vehicle-toll-class-mappings.cjs` menambahkan tabel
+mapping kelas tol dengan keunikan mapping aktif per tipe kendaraan. Migration
+tidak dijalankan otomatis. Untuk
+menjalankan PostgreSQL integration test pada database khusus yang schema-nya
+sudah disiapkan secara terpisah, set `OPERATIONAL_COST_TEST_DATABASE_URL`,
+`OPERATIONAL_COST_TEST_PROTECTED_DATABASE_URLS` (JSON berisi koneksi
+`development` dan `production`),
+`OPERATIONAL_COST_TEST_EXPECTED_SERVER_IDENTIFIER`,
+`OPERATIONAL_COST_TEST_PROTECTED_SERVER_IDENTIFIERS` (JSON berisi identifier
+PostgreSQL `development` dan `production`), serta
+`OPERATIONAL_COST_TEST_DB_CONFIRM=I_UNDERSTAND_THIS_IS_DISPOSABLE`, lalu
+jalankan `npm run test:integration:operational-cost` dari folder `server`.
+Test membandingkan host/port/database dan identifier cluster sebelum menjalankan
+operasi pengujian. Setiap koneksi pool diverifikasi dengan
+`pg_control_system().system_identifier`; koneksi yang tidak memiliki hak untuk
+membaca identifier tersebut ditolak. Identifier test harus diperoleh dari sumber
+tepercaya untuk cluster database test khusus, dan identifier development serta
+production harus diketahui terpisah. Perbandingan URL sendiri tidak membuktikan
+identitas server di balik alias DNS atau proxy; identifier cluster mengatasi
+alias/proxy yang meneruskan koneksi ke cluster lain hanya jika nilai pembanding
+benar. PostgreSQL physical replica/clone dapat berbagi system identifier;
+identifier itu tidak membuktikan identitas host tertentu. Test juga tidak dapat
+menjamin konfigurasi nilai identifier yang diberikan operator benar atau proxy
+tidak mengubah target setelah verifikasi koneksi. Test tidak memuat `.env`,
+tidak menjalankan migration, dan menguji constraint lewat transaksi PostgreSQL.
+Record fixture memakai UUID acak; transaksi test di-rollback dan test konkurensi
+membersihkan hanya ID yang berhasil dibuatnya.
+
 Migration tarif makan mendefinisikan `meal_types`, `participant_meal_rates`,
 dan `crew_meal_rates`; jenis kru memakai FK ke `crew_types` yang sudah ada.
 Tidak ada jenis makan atau tarif contoh. Tarif aktif yang tumpang tindih
@@ -314,6 +384,8 @@ menerapkan authorization/filtering di backend. Panggil
 8. `20261229203000-create-website-cms-data.cjs`
 9. `20261229210000-create-user-auth-data.cjs`
 10. `20261229213000-create-email-verification-password-reset-tokens.cjs`
+11. `20261229220000-add-parking-rate-overlap-constraints.cjs`
+12. `20261229221000-create-vehicle-toll-class-mappings.cjs`
 
 Jalankan `npm run db:migrate` dari folder `server` hanya setelah meninjau
 migration yang masih berstatus `down`. Implementasi API di bawah tidak

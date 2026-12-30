@@ -4,6 +4,7 @@ import { getHealth } from "../controllers/health.controller.js";
 import { authRouter } from "./auth.routes.js";
 import { adminVehicleRouter } from "./admin-vehicle.routes.js";
 import { adminLocationRouteRouter } from "./admin-location-route.routes.js";
+import { adminOperationalCostRouter } from "./admin-operational-cost.routes.js";
 import { locationRouteRouter } from "./location-route.routes.js";
 import { vehicleRouter } from "./vehicle.routes.js";
 
@@ -16,3 +17,4 @@ apiRouter.use(locationRouteRouter);
 apiRouter.use("/vehicles", vehicleRouter);
 apiRouter.use("/admin", adminVehicleRouter);
 apiRouter.use("/admin", adminLocationRouteRouter);
+apiRouter.use("/admin", adminOperationalCostRouter);

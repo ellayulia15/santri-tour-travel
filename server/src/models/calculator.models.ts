@@ -11,6 +11,10 @@ import {
 } from "sequelize";
 import { Location } from "./location-route-toll.models.js";
 import { Vehicle, VehicleType } from "./vehicle-master.models.js";
+import {
+  amountToMinorUnits,
+  minorUnitsToAmount,
+} from "../utils/decimal-amount.js";
 
 const calculationTypes = ["vehicle_rental", "tour_package"] as const;
 const calculationStatuses = ["draft", "calculated", "expired"] as const;
@@ -792,31 +796,6 @@ export function assertVehicleCapacityForParticipants(
   }
 
   return totalCapacity;
-}
-
-function amountToMinorUnits(amount: string): bigint {
-  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(amount);
-  if (!match) {
-    throw new TypeError("Calculation amounts must be nonnegative DECIMAL values.");
-  }
-
-  const wholePart = match[1].replace(/^0+(?=\d)/, "");
-  if (wholePart.length > 12) {
-    throw new RangeError("Calculation amount exceeds DECIMAL(14, 2).");
-  }
-
-  const fractionalPart = (match[2] ?? "").padEnd(2, "0");
-  return BigInt(wholePart) * 100n + BigInt(fractionalPart);
-}
-
-function minorUnitsToAmount(amount: bigint): string {
-  if (amount > 99_999_999_999_999n) {
-    throw new RangeError("Calculation total exceeds DECIMAL(14, 2).");
-  }
-
-  const wholePart = (amount / 100n).toString();
-  const fractionalPart = (amount % 100n).toString().padStart(2, "0");
-  return `${wholePart}.${fractionalPart}`;
 }
 
 export function sumIncludedCalculationCostItems(

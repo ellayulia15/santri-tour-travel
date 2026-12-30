@@ -696,6 +696,14 @@ test("getSequelize initializes vehicle models and associations once", async () =
       TollSegment,
       TollSegmentRate,
     } = await import("../models/location-route-toll.models.js");
+    const {
+      CrewAllowanceRate,
+      CrewType,
+      OperationalCostSetting,
+      ParkingRate,
+      VehicleOperationalSetting,
+      VehicleTollClassMapping,
+    } = await import("../models/operational-cost.models.js");
     const first = getSequelize();
     const associationCounts = [
       Object.keys(VehicleCategory.associations).length,
@@ -708,14 +716,24 @@ test("getSequelize initializes vehicle models and associations once", async () =
       Object.keys(TollRoute.associations).length,
       Object.keys(TollSegment.associations).length,
       Object.keys(TollSegmentRate.associations).length,
+      Object.keys(VehicleOperationalSetting.associations).length,
+      Object.keys(ParkingRate.associations).length,
+      Object.keys(CrewType.associations).length,
+      Object.keys(CrewAllowanceRate.associations).length,
+      Object.keys(OperationalCostSetting.associations).length,
+      Object.keys(VehicleTollClassMapping.associations).length,
     ];
     const second = getSequelize();
 
     assert.equal(first, second);
     assert.deepEqual(Object.keys(first.models).sort(), [
+      "CrewAllowanceRate",
+      "CrewType",
       "EmailVerificationToken",
       "FuelPrice",
       "Location",
+      "OperationalCostSetting",
+      "ParkingRate",
       "PasswordResetToken",
       "RefreshToken",
       "Route",
@@ -727,28 +745,16 @@ test("getSequelize initializes vehicle models and associations once", async () =
       "UserProfile",
       "Vehicle",
       "VehicleCategory",
+      "VehicleOperationalSetting",
       "VehicleRate",
+      "VehicleTollClassMapping",
       "VehicleType",
-    ]);
-    assert.deepEqual(Object.keys(VehicleCategory.associations).sort(), [
-      "types",
-    ]);
-    assert.deepEqual(Object.keys(VehicleType.associations).sort(), [
-      "category",
-      "rates",
-      "vehicles",
     ]);
     assert.deepEqual(Object.keys(Vehicle.associations).sort(), [
       "vehicleType",
     ]);
     assert.deepEqual(Object.keys(VehicleRate.associations).sort(), [
       "vehicleType",
-    ]);
-    assert.deepEqual(Object.keys(Location.associations).sort(), [
-      "destinationRoutes",
-      "destinationTollRoutes",
-      "originRoutes",
-      "originTollRoutes",
     ]);
     assert.deepEqual(Object.keys(Route.associations).sort(), [
       "destinationLocation",
@@ -767,6 +773,41 @@ test("getSequelize initializes vehicle models and associations once", async () =
     assert.deepEqual(Object.keys(TollSegmentRate.associations), [
       "tollSegment",
     ]);
+    assert.deepEqual(Object.keys(VehicleCategory.associations).sort(), [
+      "crewAllowanceRates",
+      "parkingRates",
+      "types",
+    ]);
+    assert.deepEqual(Object.keys(VehicleType.associations).sort(), [
+      "category",
+      "operationalSetting",
+      "rates",
+      "tollClassMappings",
+      "vehicles",
+    ]);
+    assert.deepEqual(Object.keys(Location.associations).sort(), [
+      "destinationRoutes",
+      "destinationTollRoutes",
+      "originRoutes",
+      "originTollRoutes",
+      "parkingRates",
+    ]);
+    assert.deepEqual(Object.keys(VehicleOperationalSetting.associations), [
+      "vehicleType",
+    ]);
+    assert.deepEqual(Object.keys(ParkingRate.associations).sort(), [
+      "location",
+      "vehicleCategory",
+    ]);
+    assert.deepEqual(Object.keys(CrewType.associations), ["allowanceRates"]);
+    assert.deepEqual(Object.keys(CrewAllowanceRate.associations).sort(), [
+      "crewType",
+      "vehicleCategory",
+    ]);
+    assert.deepEqual(Object.keys(OperationalCostSetting.associations), []);
+    assert.deepEqual(Object.keys(VehicleTollClassMapping.associations), [
+      "vehicleType",
+    ]);
     assert.deepEqual(
       [
         Object.keys(VehicleCategory.associations).length,
@@ -779,6 +820,12 @@ test("getSequelize initializes vehicle models and associations once", async () =
         Object.keys(TollRoute.associations).length,
         Object.keys(TollSegment.associations).length,
         Object.keys(TollSegmentRate.associations).length,
+        Object.keys(VehicleOperationalSetting.associations).length,
+        Object.keys(ParkingRate.associations).length,
+        Object.keys(CrewType.associations).length,
+        Object.keys(CrewAllowanceRate.associations).length,
+        Object.keys(OperationalCostSetting.associations).length,
+        Object.keys(VehicleTollClassMapping.associations).length,
       ],
       associationCounts,
     );
