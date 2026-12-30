@@ -373,6 +373,45 @@ service-layer melalui `readLodgingSettingValue`; nilai tidak ada atau NULL
 menghasilkan `null`, sedangkan tipe yang salah melempar error. Panggil
 `initializeLodgingModels(sequelize)` setelah initializer model yang sudah ada.
 
+#### Schema dan helper database kalkulator
+
+Migration `20261229193000-create-travel-calculator-data.cjs` mendefinisikan
+`calculator_settings`, `travel_calculations`, `calculation_vehicles`, dan
+`calculation_cost_items`; tabel-tabel ini mendukung estimasi kalkulasi, bukan
+booking. Migration tidak memasukkan seed atau nilai konfigurasi bisnis
+kalkulator. Beberapa kolom tetap memiliki default schema, misalnya status
+`draft`, currency `IDR`, serta flag `is_active` dan `include_in_total`.
+
+`calculator_settings.value` berupa JSONB nullable. Validasi nilai berdasarkan
+key dilakukan oleh `validateCalculatorSettingValue`; helper
+`readCalculatorSettingValue` memvalidasi saat membaca dan mengembalikan `null`
+untuk setting yang tidak ada, tidak aktif, atau bernilai NULL. Batas atas
+`max_participants` adalah hard limit 60, walaupun nilai konfigurasi dapat
+membatasi jumlah itu lebih rendah. Sebagai aturan desain single source of
+truth, `allow_customer_adjust_room_count` dimiliki oleh `lodging_settings` dan
+ditolak sebagai key kalkulator. Ini bukan bukti bahwa consumer runtime khusus
+untuk key tersebut sudah tersedia; schema lodging settings masih JSONB umum.
+Konfigurasi biaya tetap dimiliki `operational_cost_settings`, tetapi service
+kalkulator yang mengonsumsinya belum diimplementasikan.
+
+Schema kalkulator menyediakan `input_snapshot`, `result_snapshot`,
+`pricing_snapshot`, snapshot tarif pada kendaraan, dan rincian
+`calculation_cost_items`; service untuk membangun dan menyimpan snapshot belum
+diimplementasikan. `createPricingSnapshot` hanya memvalidasi bahwa input
+berupa object JSON dan membuat salinannya dengan `structuredClone`; helper ini
+tidak menyusun snapshot dari input kalkulasi atau tarif master. Backend tetap
+harus membangun snapshot dari input tervalidasi dan tarif yang sesuai.
+`include_in_total` menandai item biaya yang dijumlahkan.
+`sumIncludedCalculationCostItems` dan `assertCalculationTotalMatchesItems`
+menggunakan integer minor-unit untuk aritmetika DECIMAL tanpa FLOAT.
+
+`generateCalculationReferenceCode` membuat kode acak tanpa data pribadi.
+`calculateDurationNights`, validasi jumlah peserta, dan helper kapasitas
+memvalidasi tanggal, durasi, serta kapasitas armada. `initializeCalculatorModels`
+mendaftarkan model setelah model kendaraan dan lokasi diinisialisasi, tetapi
+belum dipanggil oleh `getSequelize`/initializer database saat ini. Belum ada
+service atau endpoint kalkulator.
+
 Migration master paket wisata mendefinisikan `packages`, `package_images`,
 `package_itineraries`, `package_inclusions`, `package_exclusions`, dan
 `package_destinations`. Migration tidak memasukkan paket, harga, itinerary,
