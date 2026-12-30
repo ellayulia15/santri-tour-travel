@@ -249,6 +249,25 @@ export function buildParkingRateScopeOrder(
   ];
 }
 
+export function buildCrewAllowanceRateWhere(
+  query: CrewAllowanceRateListQuery,
+): Record<PropertyKey, unknown> {
+  return {
+    ...filterActive(query.isActive),
+    ...(query.crewTypeId ? { crewTypeId: query.crewTypeId } : {}),
+    ...(query.scope === "general"
+      ? { vehicleCategoryId: null }
+      : query.scope === "category"
+        ? query.vehicleCategoryId
+          ? { vehicleCategoryId: query.vehicleCategoryId }
+          : { vehicleCategoryId: { [Op.ne]: null } }
+        : query.vehicleCategoryId
+          ? { vehicleCategoryId: query.vehicleCategoryId }
+          : {}),
+    ...effectiveOnCondition(query.effectiveOn),
+  };
+}
+
 function validatePeriod(
   effectiveFrom: string,
   effectiveTo: string | null,
@@ -437,14 +456,24 @@ export class SequelizeOperationalCostPersistence
   ): Promise<VehicleOperationalSettingRecord | null> {
     return withMappedErrors(() =>
       getSequelize().transaction(async (transaction) => {
+        const initialSetting = await VehicleOperationalSetting.findByPk(id, {
+          attributes: ["vehicleTypeId"],
+          transaction,
+        });
+        if (!initialSetting) return null;
+        if (input.isActive === true) {
+          await this.requireActiveVehicleType(
+            initialSetting.vehicleTypeId,
+            transaction,
+          );
+        } else {
+          await this.lockVehicleType(initialSetting.vehicleTypeId, transaction);
+        }
         const setting = await VehicleOperationalSetting.findByPk(id, {
           transaction,
           lock: transaction.LOCK.UPDATE,
         });
         if (!setting) return null;
-        if (input.isActive === true) {
-          await this.requireActiveVehicleType(setting.vehicleTypeId, transaction);
-        }
         await setting.update(this.settingAttributes(input), { transaction });
         return toVehicleOperationalSetting(setting);
       }),
@@ -454,6 +483,12 @@ export class SequelizeOperationalCostPersistence
   async archiveVehicleOperationalSetting(id: string): Promise<boolean> {
     return withMappedErrors(() =>
       getSequelize().transaction(async (transaction) => {
+        const initialSetting = await VehicleOperationalSetting.findByPk(id, {
+          attributes: ["vehicleTypeId"],
+          transaction,
+        });
+        if (!initialSetting) return false;
+        await this.lockVehicleType(initialSetting.vehicleTypeId, transaction);
         const setting = await VehicleOperationalSetting.findByPk(id, {
           transaction,
           lock: transaction.LOCK.UPDATE,
@@ -686,18 +721,7 @@ export class SequelizeOperationalCostPersistence
     query: CrewAllowanceRateListQuery,
   ): Promise<Page<CrewAllowanceRateRecord>> {
     getSequelize();
-    const where: Record<PropertyKey, unknown> = {
-      ...filterActive(query.isActive),
-      ...(query.crewTypeId ? { crewTypeId: query.crewTypeId } : {}),
-      ...(query.scope === "general"
-        ? { vehicleCategoryId: null }
-        : query.scope === "category"
-          ? { vehicleCategoryId: { [Op.ne]: null } }
-          : query.vehicleCategoryId
-            ? { vehicleCategoryId: query.vehicleCategoryId }
-            : {}),
-      ...effectiveOnCondition(query.effectiveOn),
-    };
+    const where = buildCrewAllowanceRateWhere(query);
     const result = await CrewAllowanceRate.findAndCountAll({
       where,
       order: [["effectiveFrom", "DESC"], ["crewTypeId", "ASC"], ["id", "ASC"]],
@@ -880,13 +904,25 @@ export class SequelizeOperationalCostPersistence
   ): Promise<VehicleTollClassMappingRecord | null> {
     return withMappedErrors(() =>
       getSequelize().transaction(async (transaction) => {
+        const initialMapping = await VehicleTollClassMapping.findByPk(id, {
+          attributes: ["vehicleTypeId"],
+          transaction,
+        });
+        if (!initialMapping) return null;
+        if (input.isActive === true) {
+          await this.requireActiveVehicleType(
+            initialMapping.vehicleTypeId,
+            transaction,
+          );
+        } else {
+          await this.lockVehicleType(initialMapping.vehicleTypeId, transaction);
+        }
         const mapping = await VehicleTollClassMapping.findByPk(id, {
           transaction,
           lock: transaction.LOCK.UPDATE,
         });
         if (!mapping) return null;
         if (input.isActive === true) {
-          await this.requireActiveVehicleType(mapping.vehicleTypeId, transaction);
           const otherActive = await VehicleTollClassMapping.findOne({
             where: {
               vehicleTypeId: mapping.vehicleTypeId,
@@ -912,6 +948,12 @@ export class SequelizeOperationalCostPersistence
   async archiveVehicleTollClassMapping(id: string): Promise<boolean> {
     return withMappedErrors(() =>
       getSequelize().transaction(async (transaction) => {
+        const initialMapping = await VehicleTollClassMapping.findByPk(id, {
+          attributes: ["vehicleTypeId"],
+          transaction,
+        });
+        if (!initialMapping) return false;
+        await this.lockVehicleType(initialMapping.vehicleTypeId, transaction);
         const mapping = await VehicleTollClassMapping.findByPk(id, {
           transaction,
           lock: transaction.LOCK.UPDATE,
@@ -1108,14 +1150,21 @@ export class SequelizeOperationalCostPersistence
     id: string,
     transaction: Transaction,
   ): Promise<void> {
-    const type = await VehicleType.findByPk(id, {
+    const type = await this.lockVehicleType(id, transaction);
+    if (!type?.isActive) {
+      throw new HttpError(404, "Active vehicle type was not found.");
+    }
+  }
+
+  private async lockVehicleType(
+    id: string,
+    transaction: Transaction,
+  ): Promise<VehicleType | null> {
+    return VehicleType.findByPk(id, {
       attributes: ["id", "isActive"],
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
-    if (!type?.isActive) {
-      throw new HttpError(404, "Active vehicle type was not found.");
-    }
   }
 
   private async requireActiveCategory(

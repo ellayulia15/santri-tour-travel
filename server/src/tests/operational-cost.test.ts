@@ -9,12 +9,20 @@ import {
   UniqueConstraintError,
 } from "sequelize";
 import { test } from "node:test";
+import { getSequelize } from "../config/database.js";
 import { createAdminOperationalCostControllers } from "../controllers/operational-cost.controller.js";
 import { authorize } from "../middlewares/authorize.middleware.js";
 import {
+  VehicleOperationalSetting,
+  VehicleTollClassMapping,
+} from "../models/operational-cost.models.js";
+import { VehicleType } from "../models/vehicle-master.models.js";
+import {
+  buildCrewAllowanceRateWhere,
   buildApplicableRateDateWhere,
   buildParkingRateScopeOrder,
   mapOperationalCostDatabaseError,
+  SequelizeOperationalCostPersistence,
   type CrewAllowanceRateRecord,
   type CrewTypeRecord,
   type FuelPriceRecord,
@@ -28,6 +36,7 @@ import {
 import { OperationalCostService } from "../services/operational-cost.service.js";
 import { createPostgreSqlConnectionVerifier } from "./operational-cost-db-verification.js";
 import { HttpError } from "../utils/http-error.js";
+import type { Transaction } from "sequelize";
 import {
   amountToMinorUnits,
   calculateBufferAmounts,
@@ -36,12 +45,15 @@ import {
 } from "../utils/decimal-amount.js";
 import {
   parseCrewAllowanceRateBody,
+  parseCrewAllowanceRateListQuery,
   parseFuelPriceBody,
   parseParkingRateListQuery,
   parseOperationalCostSettingPatchBody,
   parseParkingRateBody,
   parseVehicleOperationalSettingBody,
   parseVehicleTollClassMappingBody,
+  type CrewAllowanceRatePatchInput,
+  type VehicleTollClassMappingPatchInput,
 } from "../utils/operational-cost-validation.js";
 
 const vehicleTypeId = randomUUID();
@@ -126,6 +138,8 @@ class FakeOperationalCostPersistence implements OperationalCostPersistence {
   activeAllowance: CrewAllowanceRateRecord | null = allowanceRate;
   activeTollClass: "I" | "II" | "III" | "IV" | "V" | null = "I";
   fuelLookupCalls: Array<{ vehicleTypeId: string; effectiveOn: string }> = [];
+  crewAllowanceUpdateInputs: CrewAllowanceRatePatchInput[] = [];
+  tollMappingUpdateInputs: VehicleTollClassMappingPatchInput[] = [];
   settingPage: Page<VehicleOperationalSettingRecord> = {
     items: [vehicleSetting],
     total: 1,
@@ -213,8 +227,12 @@ class FakeOperationalCostPersistence implements OperationalCostPersistence {
     this.calls.push("createCrewAllowanceRate");
     return allowanceRate;
   }
-  async updateCrewAllowanceRate(): Promise<CrewAllowanceRateRecord | null> {
+  async updateCrewAllowanceRate(
+    _id: string,
+    input: CrewAllowanceRatePatchInput,
+  ): Promise<CrewAllowanceRateRecord | null> {
     this.calls.push("updateCrewAllowanceRate");
+    this.crewAllowanceUpdateInputs.push(input);
     return allowanceRate;
   }
   async archiveCrewAllowanceRate(): Promise<boolean> {
@@ -241,8 +259,12 @@ class FakeOperationalCostPersistence implements OperationalCostPersistence {
     this.calls.push("createVehicleTollClassMapping");
     return tollMapping;
   }
-  async updateVehicleTollClassMapping(): Promise<VehicleTollClassMappingRecord | null> {
+  async updateVehicleTollClassMapping(
+    _id: string,
+    input: VehicleTollClassMappingPatchInput,
+  ): Promise<VehicleTollClassMappingRecord | null> {
     this.calls.push("updateVehicleTollClassMapping");
+    this.tollMappingUpdateInputs.push(input);
     return tollMapping;
   }
   async archiveVehicleTollClassMapping(): Promise<boolean> {
@@ -414,6 +436,174 @@ test("operational cost validation enforces UUID, DECIMAL, date, and allowlists",
   );
 });
 
+test("create validators require supported enum values and preserve PATCH behavior", () => {
+  const enumCases = [
+    {
+      field: "fuel_type",
+      validValue: "Solar",
+      validBody: {
+        vehicle_type_id: vehicleTypeId,
+        fuel_type: "Solar",
+        fuel_consumption_km_per_liter: "8.500",
+        parking_cost_per_day: "0.00",
+        driver_allowance_per_day: "0.00",
+        crew_allowance_per_day: "0.00",
+        operational_buffer_percentage: "5.00",
+      },
+      parse: (body: unknown) => parseVehicleOperationalSettingBody(body),
+    },
+    {
+      field: "fuel_type",
+      validValue: "Solar",
+      validBody: {
+        fuel_type: "Solar",
+        price_per_liter: "6800.00",
+        effective_from: "2026-01-01",
+        effective_to: null,
+      },
+      parse: (body: unknown) => parseFuelPriceBody(body),
+    },
+    {
+      field: "charging_type",
+      validValue: "per_visit",
+      validBody: {
+        location_id: null,
+        name: "Parking",
+        vehicle_category_id: null,
+        price: "15000.00",
+        charging_type: "per_visit",
+        effective_from: "2026-01-01",
+        effective_to: null,
+      },
+      parse: (body: unknown) => parseParkingRateBody(body),
+    },
+    {
+      field: "vehicle_class",
+      validValue: "I",
+      validBody: {
+        vehicle_type_id: vehicleTypeId,
+        vehicle_class: "I",
+      },
+      parse: (body: unknown) => parseVehicleTollClassMappingBody(body),
+    },
+  ];
+
+  for (const { field, validValue, validBody, parse } of enumCases) {
+    const bodyWithoutEnum: Record<string, unknown> = { ...validBody };
+    delete bodyWithoutEnum[field];
+    assert.equal(parse(bodyWithoutEnum).success, false, `${field} missing`);
+    assert.equal(
+      parse({ ...validBody, [field]: undefined }).success,
+      false,
+      `${field} undefined`,
+    );
+    assert.equal(
+      parse({ ...validBody, [field]: "unsupported" }).success,
+      false,
+      `${field} invalid`,
+    );
+    assert.equal(parse({ ...validBody, [field]: validValue }).success, true);
+  }
+
+  assert.equal(
+    parseVehicleOperationalSettingBody({ fuel_type: undefined }, true).success,
+    true,
+  );
+  assert.equal(parseFuelPriceBody({ fuel_type: undefined }, true).success, true);
+  assert.equal(
+    parseParkingRateBody({ charging_type: undefined }, true).success,
+    true,
+  );
+  assert.equal(
+    parseVehicleTollClassMappingBody({ vehicle_class: undefined }, true).success,
+    true,
+  );
+});
+
+test("vehicle operational setting PATCH rejects immutable vehicle_type_id", () => {
+  const withoutVehicleType = parseVehicleOperationalSettingBody(
+    { fuel_type: "Solar" },
+    true,
+  );
+  assert.equal(withoutVehicleType.success, true);
+  if (withoutVehicleType.success) {
+    assert.deepEqual(withoutVehicleType.value, { fuelType: "Solar" });
+  }
+
+  const sameVehicleType = parseVehicleOperationalSettingBody(
+    { vehicle_type_id: vehicleTypeId },
+    true,
+  );
+  assert.deepEqual(sameVehicleType, {
+    success: false,
+    errors: ["Request contains unsupported fields."],
+  });
+
+  const differentVehicleType = parseVehicleOperationalSettingBody(
+    { vehicle_type_id: randomUUID() },
+    true,
+  );
+  assert.deepEqual(differentVehicleType, {
+    success: false,
+    errors: ["Request contains unsupported fields."],
+  });
+
+  const mutableField = parseVehicleOperationalSettingBody(
+    { fuel_consumption_km_per_liter: "9.250" },
+    true,
+  );
+  assert.equal(mutableField.success, true);
+  if (mutableField.success) {
+    assert.deepEqual(mutableField.value, {
+      fuelConsumptionKmPerLiter: "9.250",
+    });
+  }
+});
+
+test("crew allowance PATCH rejects immutable crew_type_id and keeps mutable fields", () => {
+  const withoutCrewType = parseCrewAllowanceRateBody(
+    { daily_rate: "210000.00" },
+    true,
+  );
+  assert.equal(withoutCrewType.success, true);
+  if (withoutCrewType.success) {
+    assert.equal(withoutCrewType.value.dailyRate, "210000.00");
+    assert.equal("crewTypeId" in withoutCrewType.value, false);
+  }
+
+  for (const id of [crewTypeId, randomUUID()]) {
+    assert.deepEqual(
+      parseCrewAllowanceRateBody({ crew_type_id: id }, true),
+      {
+        success: false,
+        errors: ["Request contains unsupported fields."],
+      },
+    );
+  }
+});
+
+test("vehicle toll mapping PATCH rejects immutable vehicle_type_id", () => {
+  const mutableUpdate = parseVehicleTollClassMappingBody(
+    { vehicle_class: "II" },
+    true,
+  );
+  assert.equal(mutableUpdate.success, true);
+  if (mutableUpdate.success) {
+    assert.equal(mutableUpdate.value.vehicleClass, "II");
+    assert.equal("vehicleTypeId" in mutableUpdate.value, false);
+  }
+
+  for (const id of [vehicleTypeId, randomUUID()]) {
+    assert.deepEqual(
+      parseVehicleTollClassMappingBody({ vehicle_type_id: id }, true),
+      {
+        success: false,
+        errors: ["Request contains unsupported fields."],
+      },
+    );
+  }
+});
+
 test("decimal operations preserve precision without floating point", () => {
   const bufferComponents = {
     fuelCost: "100.00",
@@ -568,7 +758,7 @@ test("each physical PostgreSQL connection verifies cluster and database identity
 
   for (const queries of queriesByConnection) {
     assert.equal(queries.length, 1);
-    assert.match(queries[0], /pg_control_system\(\)\.system_identifier/);
+    assert.match(queries[0], /\(pg_control_system\(\)\)\.system_identifier/);
     assert.match(queries[0], /current_database\(\)/);
   }
 });
@@ -711,6 +901,43 @@ test("parking lookup priority checks combined, location, category, then global s
     { locationId: null, vehicleCategoryId: categoryId },
     { locationId: null, vehicleCategoryId: null },
   ]);
+});
+
+test("crew allowance category scope honors a specific vehicle category filter", () => {
+  const parsed = parseCrewAllowanceRateListQuery({
+    crew_type_id: crewTypeId,
+    vehicle_category_id: categoryId,
+    scope: "category",
+    is_active: "true",
+    effective_on: "2026-03-01",
+  });
+  if (!parsed.success) assert.fail(parsed.errors.join(", "));
+
+  const where = buildCrewAllowanceRateWhere(parsed.value);
+  assert.equal(where.crewTypeId, crewTypeId);
+  assert.equal(where.vehicleCategoryId, categoryId);
+  assert.equal(where.isActive, true);
+  assert.deepEqual(where.effectiveFrom, { [Op.lte]: "2026-03-01" });
+  assert.deepEqual(where[Op.or], [
+    { effectiveTo: null },
+    { effectiveTo: { [Op.gte]: "2026-03-01" } },
+  ]);
+});
+
+test("crew allowance general and unfiltered category scopes remain unchanged", () => {
+  const general = parseCrewAllowanceRateListQuery({ scope: "general" });
+  if (!general.success) assert.fail(general.errors.join(", "));
+  assert.equal(
+    buildCrewAllowanceRateWhere(general.value).vehicleCategoryId,
+    null,
+  );
+
+  const category = parseCrewAllowanceRateListQuery({ scope: "category" });
+  if (!category.success) assert.fail(category.errors.join(", "));
+  assert.deepEqual(
+    buildCrewAllowanceRateWhere(category.value).vehicleCategoryId,
+    { [Op.ne]: null },
+  );
 });
 
 test("applicable rate date predicates include both effective date boundaries", () => {
@@ -922,6 +1149,429 @@ test("admin endpoints reject unauthenticated and non-admin requests", async () =
     });
     assert.equal(invalidBody.status, 400);
   });
+});
+
+test("create endpoints reject missing enum fields before calling persistence", async () => {
+  const persistence = new FakeOperationalCostPersistence();
+  const controllers = createAdminOperationalCostControllers(
+    new OperationalCostService(persistence),
+  );
+  const app = express();
+  app.use(express.json());
+  app.post("/admin/vehicle-operational-settings", controllers.createVehicleSetting);
+  app.post("/admin/fuel-prices", controllers.createFuelPrice);
+  app.post("/admin/parking-rates", controllers.createParkingRate);
+  app.post(
+    "/admin/vehicle-toll-class-mappings",
+    controllers.createVehicleTollClassMapping,
+  );
+
+  const requests = [
+    [
+      "/admin/vehicle-operational-settings",
+      {
+        vehicle_type_id: vehicleTypeId,
+        fuel_consumption_km_per_liter: "8.500",
+        parking_cost_per_day: "0.00",
+        driver_allowance_per_day: "0.00",
+        crew_allowance_per_day: "0.00",
+        operational_buffer_percentage: "5.00",
+      },
+    ],
+    [
+      "/admin/fuel-prices",
+      {
+        price_per_liter: "6800.00",
+        effective_from: "2026-01-01",
+        effective_to: null,
+      },
+    ],
+    [
+      "/admin/parking-rates",
+      {
+        location_id: null,
+        name: "Parking",
+        vehicle_category_id: null,
+        price: "15000.00",
+        effective_from: "2026-01-01",
+        effective_to: null,
+      },
+    ],
+    [
+      "/admin/vehicle-toll-class-mappings",
+      { vehicle_type_id: vehicleTypeId },
+    ],
+  ] as const;
+
+  await withServer(app, async (baseUrl) => {
+    for (const [path, body] of requests) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 400, `${path} should reject missing enum`);
+      const result = await response.json();
+      assert.equal(result.message, "Request validation failed.");
+    }
+  });
+
+  assert.deepEqual(persistence.calls, []);
+});
+
+test("crew allowance PATCH rejects crew_type_id before persistence", async () => {
+  const persistence = new FakeOperationalCostPersistence();
+  const controllers = createAdminOperationalCostControllers(
+    new OperationalCostService(persistence),
+  );
+  const app = express();
+  app.use(express.json());
+  app.patch(
+    "/admin/crew-allowance-rates/:id",
+    controllers.updateCrewAllowanceRate,
+  );
+
+  await withServer(app, async (baseUrl) => {
+    const mutableUpdate = await fetch(
+      `${baseUrl}/admin/crew-allowance-rates/${allowanceRateId}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ daily_rate: "210000.00" }),
+      },
+    );
+    assert.equal(mutableUpdate.status, 200);
+
+    for (const crewId of [crewTypeId, randomUUID()]) {
+      const rejectedUpdate = await fetch(
+        `${baseUrl}/admin/crew-allowance-rates/${allowanceRateId}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            crew_type_id: crewId,
+            daily_rate: "220000.00",
+          }),
+        },
+      );
+      assert.equal(rejectedUpdate.status, 400);
+    }
+  });
+
+  assert.deepEqual(persistence.calls, ["updateCrewAllowanceRate"]);
+  assert.equal(persistence.crewAllowanceUpdateInputs.length, 1);
+  assert.equal(persistence.crewAllowanceUpdateInputs[0].dailyRate, "210000.00");
+  assert.equal("crewTypeId" in persistence.crewAllowanceUpdateInputs[0], false);
+});
+
+test("vehicle toll mapping PATCH rejects vehicle_type_id before persistence", async () => {
+  const persistence = new FakeOperationalCostPersistence();
+  const controllers = createAdminOperationalCostControllers(
+    new OperationalCostService(persistence),
+  );
+  const app = express();
+  app.use(express.json());
+  app.patch(
+    "/admin/vehicle-toll-class-mappings/:id",
+    controllers.updateVehicleTollClassMapping,
+  );
+
+  await withServer(app, async (baseUrl) => {
+    const mutableUpdate = await fetch(
+      `${baseUrl}/admin/vehicle-toll-class-mappings/${tollMappingId}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ vehicle_class: "II" }),
+      },
+    );
+    assert.equal(mutableUpdate.status, 200);
+
+    for (const vehicleId of [vehicleTypeId, randomUUID()]) {
+      const rejectedUpdate = await fetch(
+        `${baseUrl}/admin/vehicle-toll-class-mappings/${tollMappingId}`,
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            vehicle_type_id: vehicleId,
+            vehicle_class: "III",
+          }),
+        },
+      );
+      assert.equal(rejectedUpdate.status, 400);
+    }
+  });
+
+  assert.deepEqual(persistence.calls, ["updateVehicleTollClassMapping"]);
+  assert.equal(persistence.tollMappingUpdateInputs.length, 1);
+  assert.equal(persistence.tollMappingUpdateInputs[0].vehicleClass, "II");
+  assert.equal("vehicleTypeId" in persistence.tollMappingUpdateInputs[0], false);
+});
+
+test("vehicle setting and toll mapping persistence lock parents before children", async () => {
+  const previousDatabaseUrl = process.env.DATABASE_URL;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.DATABASE_URL =
+    "postgres://lock_test:lock_test@127.0.0.1:5432/lock_test";
+  process.env.NODE_ENV = "test";
+
+  const restores: Array<() => void> = [];
+  const replaceProperty = (
+    target: object,
+    property: string,
+    value: unknown,
+  ): void => {
+    const previous = Object.getOwnPropertyDescriptor(target, property);
+    Object.defineProperty(target, property, {
+      configurable: true,
+      writable: true,
+      value,
+    });
+    restores.push(() => {
+      if (previous) {
+        Object.defineProperty(target, property, previous);
+      } else {
+        Reflect.deleteProperty(target, property);
+      }
+    });
+  };
+
+  const sequelize = getSequelize();
+  const transaction = {
+    LOCK: { UPDATE: "UPDATE" },
+  } as unknown as Transaction;
+  replaceProperty(
+    sequelize,
+    "transaction",
+    async <T>(callback: (transaction: Transaction) => Promise<T>) =>
+      callback(transaction),
+  );
+
+  const events: string[] = [];
+  let settingReadCount = 0;
+  let mappingReadCount = 0;
+  type QueryOptions = { lock?: unknown; transaction?: unknown };
+  const recordRead = (
+    model: string,
+    method: string,
+    options?: QueryOptions,
+  ) => {
+    const lockSuffix =
+      options?.lock === transaction.LOCK.UPDATE &&
+      options.transaction === transaction
+        ? "locked"
+        : "unlocked";
+    events.push(`${model}.${method}.${lockSuffix}`);
+  };
+  const settingModel = {
+    id: settingId,
+    vehicleTypeId,
+    fuelType: "Solar" as const,
+    fuelConsumptionKmPerLiter: "8.500",
+    parkingCostPerDay: "0.00",
+    driverAllowancePerDay: "0.00",
+    crewAllowancePerDay: "0.00",
+    operationalBufferPercentage: "5.00",
+    notes: null,
+    isActive: false,
+    update: async () => {
+      events.push("VehicleOperationalSetting.update");
+    },
+  };
+  const mappingModel = {
+    id: tollMappingId,
+    vehicleTypeId,
+    vehicleClass: "I" as const,
+    isActive: false,
+    update: async () => {
+      events.push("VehicleTollClassMapping.update");
+    },
+  };
+  let settingCandidate: typeof settingModel | null = null;
+  let mappingCandidates: Array<typeof mappingModel> = [];
+
+  replaceProperty(VehicleType, "findByPk", async (
+    _id: string,
+    options?: QueryOptions,
+  ) => {
+    recordRead("VehicleType", "findByPk", options);
+    return { id: vehicleTypeId, isActive: true };
+  });
+  replaceProperty(
+    VehicleOperationalSetting,
+    "findOne",
+    async (options?: QueryOptions) => {
+      recordRead("VehicleOperationalSetting", "findOne", options);
+      return settingCandidate;
+    },
+  );
+  replaceProperty(
+    VehicleOperationalSetting,
+    "findByPk",
+    async (_id: string, queryOptions?: QueryOptions) => {
+      recordRead("VehicleOperationalSetting", "findByPk", queryOptions);
+      settingReadCount += 1;
+      return settingReadCount === 1 ? { vehicleTypeId } : settingModel;
+    },
+  );
+  replaceProperty(VehicleOperationalSetting, "create", async () => {
+    events.push("VehicleOperationalSetting.create");
+    return settingModel;
+  });
+  replaceProperty(
+    VehicleTollClassMapping,
+    "findAll",
+    async (options?: QueryOptions) => {
+      recordRead("VehicleTollClassMapping", "findAll", options);
+      return mappingCandidates;
+    },
+  );
+  replaceProperty(
+    VehicleTollClassMapping,
+    "findByPk",
+    async (_id: string, queryOptions?: QueryOptions) => {
+      recordRead("VehicleTollClassMapping", "findByPk", queryOptions);
+      mappingReadCount += 1;
+      return mappingReadCount === 1 ? { vehicleTypeId } : mappingModel;
+    },
+  );
+  replaceProperty(VehicleTollClassMapping, "create", async () => {
+    events.push("VehicleTollClassMapping.create");
+    return mappingModel;
+  });
+
+  const persistence = new SequelizeOperationalCostPersistence();
+  const settingInput = {
+    vehicleTypeId,
+    fuelType: "Solar" as const,
+    fuelConsumptionKmPerLiter: "8.500",
+    legacyParkingCostPerDay: "0.00",
+    legacyDriverAllowancePerDay: "0.00",
+    legacyCrewAllowancePerDay: "0.00",
+    operationalBufferPercentage: "5.00",
+    notes: null,
+    isActive: true,
+  };
+  const mappingInput = {
+    vehicleTypeId,
+    vehicleClass: "I" as const,
+    isActive: true,
+  };
+
+  const assertLockOrder = async (
+    expected: string[],
+    operation: () => Promise<unknown>,
+  ) => {
+    events.length = 0;
+    settingReadCount = 0;
+    mappingReadCount = 0;
+    await operation();
+    assert.deepEqual(events, expected);
+  };
+
+  try {
+    settingCandidate = null;
+    await assertLockOrder(
+      [
+        "VehicleType.findByPk.locked",
+        "VehicleOperationalSetting.findOne.locked",
+        "VehicleOperationalSetting.create",
+      ],
+      () => persistence.createOrReactivateVehicleOperationalSetting(settingInput),
+    );
+
+    settingCandidate = settingModel;
+    await assertLockOrder(
+      [
+        "VehicleType.findByPk.locked",
+        "VehicleOperationalSetting.findOne.locked",
+        "VehicleOperationalSetting.update",
+      ],
+      () => persistence.createOrReactivateVehicleOperationalSetting(settingInput),
+    );
+
+    await assertLockOrder(
+      [
+        "VehicleOperationalSetting.findByPk.unlocked",
+        "VehicleType.findByPk.locked",
+        "VehicleOperationalSetting.findByPk.locked",
+        "VehicleOperationalSetting.update",
+      ],
+      () =>
+        persistence.updateVehicleOperationalSetting(settingId, {
+          notes: "Updated",
+        }),
+    );
+
+    await assertLockOrder(
+      [
+        "VehicleOperationalSetting.findByPk.unlocked",
+        "VehicleType.findByPk.locked",
+        "VehicleOperationalSetting.findByPk.locked",
+        "VehicleOperationalSetting.update",
+      ],
+      () => persistence.archiveVehicleOperationalSetting(settingId),
+    );
+
+    mappingCandidates = [];
+    await assertLockOrder(
+      [
+        "VehicleType.findByPk.locked",
+        "VehicleTollClassMapping.findAll.locked",
+        "VehicleTollClassMapping.create",
+      ],
+      () =>
+        persistence.createOrReactivateVehicleTollClassMapping(mappingInput),
+    );
+
+    mappingCandidates = [mappingModel];
+    await assertLockOrder(
+      [
+        "VehicleType.findByPk.locked",
+        "VehicleTollClassMapping.findAll.locked",
+        "VehicleTollClassMapping.update",
+      ],
+      () =>
+        persistence.createOrReactivateVehicleTollClassMapping(mappingInput),
+    );
+
+    await assertLockOrder(
+      [
+        "VehicleTollClassMapping.findByPk.unlocked",
+        "VehicleType.findByPk.locked",
+        "VehicleTollClassMapping.findByPk.locked",
+        "VehicleTollClassMapping.update",
+      ],
+      () =>
+        persistence.updateVehicleTollClassMapping(tollMappingId, {
+          vehicleClass: "II",
+        }),
+    );
+
+    await assertLockOrder(
+      [
+        "VehicleTollClassMapping.findByPk.unlocked",
+        "VehicleType.findByPk.locked",
+        "VehicleTollClassMapping.findByPk.locked",
+        "VehicleTollClassMapping.update",
+      ],
+      () => persistence.archiveVehicleTollClassMapping(tollMappingId),
+    );
+  } finally {
+    for (const restore of restores.reverse()) restore();
+    await sequelize.close();
+    if (previousDatabaseUrl === undefined) {
+      delete process.env.DATABASE_URL;
+    } else {
+      process.env.DATABASE_URL = previousDatabaseUrl;
+    }
+    if (previousNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  }
 });
 
 test("database constraint errors map to safe conflict responses", () => {

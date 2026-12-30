@@ -280,7 +280,7 @@ PostgreSQL `development` dan `production`), serta
 jalankan `npm run test:integration:operational-cost` dari folder `server`.
 Test membandingkan host/port/database dan identifier cluster sebelum menjalankan
 operasi pengujian. Hook `afterConnect` menjalankan satu query verifikasi pada
-setiap koneksi fisik baru di pool: `pg_control_system().system_identifier`
+setiap koneksi fisik baru di pool: `(pg_control_system()).system_identifier`
 harus cocok dengan identifier test dan `current_database()` harus cocok dengan
 nama database dari URL test khusus. Jika query gagal, hak baca identifier tidak
 ada, atau salah satu nilai tidak cocok, hook menolak koneksi dan helper mencoba
@@ -298,6 +298,26 @@ tidak mengubah target setelah verifikasi koneksi. Test tidak memuat `.env`,
 tidak menjalankan migration, dan menguji constraint lewat transaksi PostgreSQL.
 Record fixture memakai UUID acak; transaksi test di-rollback dan test konkurensi
 membersihkan hanya ID yang berhasil dibuatnya.
+
+#### Preflight Exclusion Constraint Tarif Parkir
+
+Migration `20261229220000-add-parking-rate-overlap-constraints.cjs` dapat gagal
+jika tarif parkir aktif yang sudah ada memiliki periode yang overlap dalam
+scope dan `charging_type` yang sama. Pemeriksaan harus mencakup keempat scope
+yang dibatasi migration: location dan vehicle category; location saja; vehicle
+category saja; serta global (keduanya NULL). Periode menggunakan batas tanggal
+inklusif; `effective_to` NULL berarti tidak memiliki batas akhir. Record arsip
+tidak termasuk konflik.
+
+Repository ini belum menyimpan query preflight SELECT-only yang dapat
+dijalankan. Sebelum migration, operator harus menggunakan query SELECT-only
+yang telah ditinjau dan diverifikasi terhadap empat scope serta aturan tanggal
+di atas; jangan memakai query yang belum diverifikasi atau melakukan perubahan
+data otomatis. Jika ditemukan pasangan konflik, operator harus memeriksa dan
+menyelesaikannya berdasarkan keputusan bisnis yang disetujui. Hentikan
+perubahan tarif selama pemeriksaan akhir dan sampai migration selesai, lalu
+jika perlu ulangi pemeriksaan tepat sebelum menjalankan migration. Migration
+menambahkan constraint dalam transaksi dan akan gagal jika konflik masih ada.
 
 ### Dampak Rollback Mapping Kelas Tol
 

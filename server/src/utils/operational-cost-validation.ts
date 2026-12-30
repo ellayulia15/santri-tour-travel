@@ -340,6 +340,19 @@ function parseOptionalEnum<T extends string>(
   return result;
 }
 
+function parseRequiredEnum<T extends string>(
+  value: unknown,
+  field: string,
+  allowed: readonly T[],
+  errors: string[],
+): T | undefined {
+  if (value === undefined) {
+    errors.push(`${field} is required.`);
+    return undefined;
+  }
+  return parseOptionalEnum(value, field, allowed, errors);
+}
+
 function parseActiveFilter(
   record: Record<string, unknown>,
   errors: string[],
@@ -528,7 +541,7 @@ export function parseVehicleOperationalSettingBody(
     value,
     partial,
     [
-      "vehicle_type_id",
+      ...(!partial ? ["vehicle_type_id"] : []),
       "fuel_type",
       "fuel_consumption_km_per_liter",
       "parking_cost_per_day",
@@ -544,17 +557,14 @@ export function parseVehicleOperationalSettingBody(
   const output: VehicleOperationalSettingPatchInput & {
     vehicleTypeId?: string;
   } = {};
-  if (required(record, "vehicle_type_id", partial)) {
+  if (!partial) {
     const id = parseUuid(record.vehicle_type_id, "vehicle_type_id", errors);
     if (id) output.vehicleTypeId = id;
   }
   if (required(record, "fuel_type", partial)) {
-    const fuelType = parseOptionalEnum(
-      record.fuel_type,
-      "fuel_type",
-      fuelTypes,
-      errors,
-    );
+    const fuelType = partial
+      ? parseOptionalEnum(record.fuel_type, "fuel_type", fuelTypes, errors)
+      : parseRequiredEnum(record.fuel_type, "fuel_type", fuelTypes, errors);
     if (fuelType) output.fuelType = fuelType;
   }
   const decimalFields = [
@@ -655,7 +665,9 @@ export function parseFuelPriceBody(
   const { record, errors } = base;
   const output: FuelPricePatchInput = {};
   if (required(record, "fuel_type", partial)) {
-    const fuelType = parseOptionalEnum(record.fuel_type, "fuel_type", fuelTypes, errors);
+    const fuelType = partial
+      ? parseOptionalEnum(record.fuel_type, "fuel_type", fuelTypes, errors)
+      : parseRequiredEnum(record.fuel_type, "fuel_type", fuelTypes, errors);
     if (fuelType) output.fuelType = fuelType;
   }
   if (required(record, "price_per_liter", partial)) {
@@ -721,12 +733,19 @@ export function parseParkingRateBody(
     if (price !== undefined) output.price = price;
   }
   if (required(record, "charging_type", partial)) {
-    const chargingType = parseOptionalEnum(
-      record.charging_type,
-      "charging_type",
-      chargingTypes,
-      errors,
-    );
+    const chargingType = partial
+      ? parseOptionalEnum(
+          record.charging_type,
+          "charging_type",
+          chargingTypes,
+          errors,
+        )
+      : parseRequiredEnum(
+          record.charging_type,
+          "charging_type",
+          chargingTypes,
+          errors,
+        );
     if (chargingType) output.chargingType = chargingType;
   }
   Object.assign(output, parseDatePeriod(record, errors, partial));
@@ -800,7 +819,7 @@ export function parseCrewAllowanceRateBody(
     value,
     partial,
     [
-      "crew_type_id",
+      ...(!partial ? ["crew_type_id"] : []),
       "vehicle_category_id",
       "daily_rate",
       "effective_from",
@@ -812,7 +831,7 @@ export function parseCrewAllowanceRateBody(
   if ("success" in base) return base;
   const { record, errors } = base;
   const output: CrewAllowanceRatePatchInput & { crewTypeId?: string } = {};
-  if (required(record, "crew_type_id", partial)) {
+  if (!partial) {
     const id = parseUuid(record.crew_type_id, "crew_type_id", errors);
     if (id) output.crewTypeId = id;
   }
@@ -884,24 +903,31 @@ export function parseVehicleTollClassMappingBody(
   const base = bodyRecord(
     value,
     partial,
-    ["vehicle_type_id", "vehicle_class", "is_active"],
+    [...(!partial ? ["vehicle_type_id"] : []), "vehicle_class", "is_active"],
   );
   if ("success" in base) return base;
   const { record, errors } = base;
   const output: VehicleTollClassMappingPatchInput & {
     vehicleTypeId?: string;
   } = {};
-  if (required(record, "vehicle_type_id", partial)) {
+  if (!partial) {
     const id = parseUuid(record.vehicle_type_id, "vehicle_type_id", errors);
     if (id) output.vehicleTypeId = id;
   }
   if (required(record, "vehicle_class", partial)) {
-    const vehicleClass = parseOptionalEnum(
-      record.vehicle_class,
-      "vehicle_class",
-      tollClasses,
-      errors,
-    );
+    const vehicleClass = partial
+      ? parseOptionalEnum(
+          record.vehicle_class,
+          "vehicle_class",
+          tollClasses,
+          errors,
+        )
+      : parseRequiredEnum(
+          record.vehicle_class,
+          "vehicle_class",
+          tollClasses,
+          errors,
+        );
     if (vehicleClass) output.vehicleClass = vehicleClass;
   }
   if ("is_active" in record) {

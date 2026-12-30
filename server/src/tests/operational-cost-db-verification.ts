@@ -38,7 +38,7 @@ export function createPostgreSqlConnectionVerifier(
 
     try {
       const result = await connection.query(
-        "SELECT pg_control_system().system_identifier::text AS system_identifier, current_database() AS database_name",
+        "SELECT (pg_control_system()).system_identifier::text AS system_identifier, current_database() AS database_name",
       );
       assert.equal(
         result.rows[0]?.system_identifier,
