@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Sequelize, type Transaction } from "sequelize";
 import { test } from "node:test";
+import { createPostgreSqlConnectionVerifier } from "./operational-cost-db-verification.js";
 
 type ConnectionIdentity = {
   host: string;
@@ -17,12 +18,6 @@ type ProtectedDatabaseUrls = {
 type ProtectedServerIdentifiers = {
   development: string;
   production: string;
-};
-
-type PostgreSqlConnection = {
-  query: (
-    sql: string,
-  ) => Promise<{ rows: Array<{ system_identifier: string }> }>;
 };
 
 type Fixture = {
@@ -212,38 +207,14 @@ async function openVerifiedDatabase(): Promise<{
     logging: false,
     pool: { max: 4, min: 0, acquire: 15_000 },
     hooks: {
-      afterConnect: async (connection: unknown) => {
-        if (
-          typeof connection !== "object" ||
-          connection === null ||
-          !("query" in connection) ||
-          typeof connection.query !== "function"
-        ) {
-          throw new Error(
-            "Cannot verify PostgreSQL server identity on the test connection.",
-          );
-        }
-        const client = connection as PostgreSqlConnection;
-        const result = await client.query(
-          "SELECT system_identifier::text FROM pg_control_system()",
-        );
-        assert.equal(
-          result.rows[0]?.system_identifier,
-          testServerIdentifier,
-          "Connected PostgreSQL server does not match the explicitly configured test server identifier.",
-        );
-      },
+      afterConnect: createPostgreSqlConnectionVerifier(
+        testServerIdentifier,
+        databaseName,
+      ),
     },
   });
   try {
-    const [rows] = await sequelize.query(
-      "SELECT current_database() AS database_name",
-    );
-    assert.equal(
-      (rows[0] as { database_name: string }).database_name,
-      databaseName,
-      "Connected database must match the explicitly configured test URL.",
-    );
+    await sequelize.authenticate();
     return { sequelize, databaseName };
   } catch (error) {
     await sequelize.close();

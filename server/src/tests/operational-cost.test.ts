@@ -26,6 +26,7 @@ import {
   type VehicleTollClassMappingRecord,
 } from "../repositories/operational-cost.persistence.js";
 import { OperationalCostService } from "../services/operational-cost.service.js";
+import { createPostgreSqlConnectionVerifier } from "./operational-cost-db-verification.js";
 import { HttpError } from "../utils/http-error.js";
 import {
   amountToMinorUnits,
@@ -414,6 +415,12 @@ test("operational cost validation enforces UUID, DECIMAL, date, and allowlists",
 });
 
 test("decimal operations preserve precision without floating point", () => {
+  const bufferComponents = {
+    fuelCost: "100.00",
+    tollCost: "20.00",
+    parkingCost: "10.00",
+    crewAllowanceCost: "30.00",
+  };
   assert.equal(decimalToScaledInteger("1", 0, 5), 1n);
   assert.equal(amountToMinorUnits("999999999999.99"), 99_999_999_999_999n);
   assert.equal(
@@ -426,27 +433,184 @@ test("decimal operations preserve precision without floating point", () => {
   );
   assert.throws(() => amountToMinorUnits("-0.01"), TypeError);
   assert.throws(() => minorUnitsToAmount(-1n), RangeError);
-  assert.deepEqual(calculateBufferAmounts("10.00", "5.00"), {
-    buffer: "0.50",
-    total: "10.50",
-  });
-  assert.deepEqual(calculateBufferAmounts("0.01", "50.00"), {
-    buffer: "0.01",
-    total: "0.02",
+  assert.deepEqual(calculateBufferAmounts(bufferComponents, "5.00"), {
+    buffer: "8.00",
+    total: "168.00",
   });
   assert.deepEqual(
-    calculateBufferAmounts("999900009998.99", "0.01"),
+    new OperationalCostService(new FakeOperationalCostPersistence()).calculateBuffer(
+      bufferComponents,
+      "5.00",
+    ),
+    { buffer: "8.00", total: "168.00" },
+  );
+  assert.throws(
+    () => calculateBufferAmounts(bufferComponents, "100.01"),
+    RangeError,
+  );
+  assert.deepEqual(
+    calculateBufferAmounts(
+      {
+        fuelCost: "0.00",
+        tollCost: "0.00",
+        parkingCost: "0.00",
+        crewAllowanceCost: "0.00",
+      },
+      "100.00",
+    ),
+    { buffer: "0.00", total: "0.00" },
+  );
+  assert.deepEqual(
+    calculateBufferAmounts(
+      {
+        fuelCost: "0.01",
+        tollCost: "0.00",
+        parkingCost: "0.00",
+        crewAllowanceCost: "0.00",
+      },
+      "50.00",
+    ),
+    { buffer: "0.01", total: "0.02" },
+  );
+  for (const component of Object.keys(bufferComponents) as Array<
+    keyof typeof bufferComponents
+  >) {
+    assert.throws(
+      () =>
+        calculateBufferAmounts(
+          { ...bufferComponents, [component]: "-0.01" },
+          "5.00",
+        ),
+      TypeError,
+    );
+  }
+  const componentsWithRentalPrice = {
+    ...bufferComponents,
+    rentalPrice: "999999.00",
+  };
+  assert.throws(
+    () => calculateBufferAmounts(componentsWithRentalPrice, "5.00"),
+    TypeError,
+  );
+  assert.deepEqual(
+    calculateBufferAmounts(
+      {
+        fuelCost: "999900009998.99",
+        tollCost: "0.00",
+        parkingCost: "0.00",
+        crewAllowanceCost: "0.00",
+      },
+      "0.01",
+    ),
     { buffer: "99990001.00", total: "999999999999.99" },
   );
   assert.throws(
-    () => calculateBufferAmounts("999900009999.00", "0.01"),
+    () =>
+      calculateBufferAmounts(
+        {
+          fuelCost: "999900009999.00",
+          tollCost: "0.00",
+          parkingCost: "0.00",
+          crewAllowanceCost: "0.00",
+        },
+        "0.01",
+      ),
     RangeError,
   );
   assert.throws(
-    () => calculateBufferAmounts("999999999999.99", "100.00"),
+    () =>
+      calculateBufferAmounts(
+        {
+          fuelCost: "999999999999.99",
+          tollCost: "0.00",
+          parkingCost: "0.00",
+          crewAllowanceCost: "0.00",
+        },
+        "100.00",
+      ),
     RangeError,
   );
-  assert.throws(() => calculateBufferAmounts("1.001", "5.00"), TypeError);
+  assert.throws(
+    () =>
+      calculateBufferAmounts(
+        { ...bufferComponents, fuelCost: "1.001" },
+        "5.00",
+      ),
+    TypeError,
+  );
+});
+
+test("each physical PostgreSQL connection verifies cluster and database identity", async () => {
+  const expectedSystemIdentifier = "123456789";
+  const expectedDatabaseName = "operational_cost_test";
+  const verifier = createPostgreSqlConnectionVerifier(
+    expectedSystemIdentifier,
+    expectedDatabaseName,
+  );
+  const queriesByConnection: string[][] = [[], []];
+  const connections = queriesByConnection.map((queries) => ({
+    query: async (sql: string) => {
+      queries.push(sql);
+      return {
+        rows: [
+          {
+            system_identifier: expectedSystemIdentifier,
+            database_name: expectedDatabaseName,
+          },
+        ],
+      };
+    },
+    end: async () => {},
+  }));
+
+  await verifier(connections[0]);
+  await verifier(connections[1]);
+
+  for (const queries of queriesByConnection) {
+    assert.equal(queries.length, 1);
+    assert.match(queries[0], /pg_control_system\(\)\.system_identifier/);
+    assert.match(queries[0], /current_database\(\)/);
+  }
+});
+
+test("PostgreSQL connections with mismatched identity are closed and rejected", async () => {
+  const verifier = createPostgreSqlConnectionVerifier(
+    "123456789",
+    "operational_cost_test",
+  );
+  const invalidIdentities = [
+    {
+      system_identifier: "987654321",
+      database_name: "operational_cost_test",
+      message: /does not match the explicitly configured test server identifier/,
+    },
+    {
+      system_identifier: "123456789",
+      database_name: "another_database",
+      message: /does not match the explicitly configured test database/,
+    },
+  ];
+
+  for (const invalidIdentity of invalidIdentities) {
+    let closed = false;
+    await assert.rejects(
+      verifier({
+        query: async () => ({
+          rows: [
+            {
+              system_identifier: invalidIdentity.system_identifier,
+              database_name: invalidIdentity.database_name,
+            },
+          ],
+        }),
+        end: async () => {
+          closed = true;
+        },
+      }),
+      invalidIdentity.message,
+    );
+    assert.equal(closed, true);
+  }
 });
 
 test("internal lookups expose only calculator inputs and require configured records", async () => {

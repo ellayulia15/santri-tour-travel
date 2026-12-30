@@ -255,11 +255,13 @@ tarif BBM yang berlaku, tarif parkir/allowance yang berlaku, dan mapping tol
 eksplisit. Mapping Vehicle Type ke kelas tol I–V dikelola terpisah; tidak ada
 default atau tebakan berdasarkan nama/kapasitas kendaraan. CRUD toll routes,
 segments, dan rates tetap berada pada Location & Route API.
-`calculateBuffer` saat ini hanya helper aritmetika atas subtotal yang diberikan;
-helper belum memastikan subtotal berisi BBM, tol, parkir, dan allowance saja,
-serta belum mengecualikan harga rental. Hasil dibulatkan half-up ke dua angka
-desimal dan dibatasi ke DECIMAL(14,2). Keputusan buffer baru dapat dianggap
-terpenuhi setelah Calculator menggabungkan komponen yang disetujui tersebut.
+`calculateBuffer` menerima komponen `fuelCost`, `tollCost`, `parkingCost`, dan
+`crewAllowanceCost` secara eksplisit, serta menolak properti tambahan seperti
+harga rental. Helper menjumlahkan komponen tersebut tanpa floating point,
+membulatkan half-up ke dua angka desimal, dan membatasi hasil ke DECIMAL(14,2).
+Helper belum menghitung komponen biaya tersebut atau mengintegrasikannya ke
+Calculator; pemanggil tetap bertanggung jawab memberikan nilai masing-masing
+komponen yang sudah dihitung secara independen.
 
 Migration tambahan
 `20261229220000-add-parking-rate-overlap-constraints.cjs` menambahkan
@@ -277,20 +279,41 @@ PostgreSQL `development` dan `production`), serta
 `OPERATIONAL_COST_TEST_DB_CONFIRM=I_UNDERSTAND_THIS_IS_DISPOSABLE`, lalu
 jalankan `npm run test:integration:operational-cost` dari folder `server`.
 Test membandingkan host/port/database dan identifier cluster sebelum menjalankan
-operasi pengujian. Setiap koneksi pool diverifikasi dengan
-`pg_control_system().system_identifier`; koneksi yang tidak memiliki hak untuk
-membaca identifier tersebut ditolak. Identifier test harus diperoleh dari sumber
+operasi pengujian. Hook `afterConnect` menjalankan satu query verifikasi pada
+setiap koneksi fisik baru di pool: `pg_control_system().system_identifier`
+harus cocok dengan identifier test dan `current_database()` harus cocok dengan
+nama database dari URL test khusus. Jika query gagal, hak baca identifier tidak
+ada, atau salah satu nilai tidak cocok, hook menolak koneksi dan helper mencoba
+menutupnya sebelum koneksi diterima pool. Jika pemanggilan `end()` juga gagal,
+error penutupan ikut dilaporkan dan penutupan fisik tidak dapat dijamin; tidak
+ada fallback ke database lain. Identifier test harus diperoleh dari sumber
 tepercaya untuk cluster database test khusus, dan identifier development serta
 production harus diketahui terpisah. Perbandingan URL sendiri tidak membuktikan
-identitas server di balik alias DNS atau proxy; identifier cluster mengatasi
-alias/proxy yang meneruskan koneksi ke cluster lain hanya jika nilai pembanding
-benar. PostgreSQL physical replica/clone dapat berbagi system identifier;
+identitas server di balik alias DNS atau proxy;
+identifier cluster mengatasi alias/proxy yang meneruskan koneksi ke cluster
+lain hanya jika nilai pembanding benar. PostgreSQL physical replica/clone dapat berbagi system identifier;
 identifier itu tidak membuktikan identitas host tertentu. Test juga tidak dapat
 menjamin konfigurasi nilai identifier yang diberikan operator benar atau proxy
 tidak mengubah target setelah verifikasi koneksi. Test tidak memuat `.env`,
 tidak menjalankan migration, dan menguji constraint lewat transaksi PostgreSQL.
 Record fixture memakai UUID acak; transaksi test di-rollback dan test konkurensi
 membersihkan hanya ID yang berhasil dibuatnya.
+
+### Dampak Rollback Mapping Kelas Tol
+
+Rollback migration `20261229221000-create-vehicle-toll-class-mappings.cjs`
+menghapus tabel `vehicle_toll_class_mappings` beserta seluruh isinya, termasuk
+mapping aktif dan arsip.
+
+Ekspor atau cadangkan konfigurasi mapping sebelum rollback. Migration tidak
+menyimpan atau memulihkan konfigurasi tersebut secara otomatis.
+
+Setelah migration dijalankan kembali, tabel dibuat dalam keadaan kosong dan
+seluruh mapping harus dikonfigurasi ulang secara manual.
+
+Tanpa mapping aktif untuk tipe kendaraan, lookup kelas tol akan gagal dengan
+HTTP 422. Kalkulasi yang memerlukan kelas tol tidak dapat dilanjutkan. Sistem
+tidak menebak kelas kendaraan sebagai fallback.
 
 Migration tarif makan mendefinisikan `meal_types`, `participant_meal_rates`,
 dan `crew_meal_rates`; jenis kru memakai FK ke `crew_types` yang sudah ada.

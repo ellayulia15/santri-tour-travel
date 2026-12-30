@@ -72,11 +72,39 @@ function roundMicrosToCurrency(amountMicros: bigint): string {
   return minorUnitsToAmount(cents);
 }
 
+export interface OperationalBufferComponents {
+  readonly fuelCost: string;
+  readonly tollCost: string;
+  readonly parkingCost: string;
+  readonly crewAllowanceCost: string;
+}
+
+const operationalBufferComponentKeys = [
+  "fuelCost",
+  "tollCost",
+  "parkingCost",
+  "crewAllowanceCost",
+] as const;
+
 export function calculateBufferAmounts(
-  subtotal: string,
+  components: OperationalBufferComponents,
   percentage: string,
 ): { buffer: string; total: string } {
-  const subtotalCents = amountToMinorUnits(subtotal);
+  const componentKeys = Object.keys(components);
+  if (
+    componentKeys.length !== operationalBufferComponentKeys.length ||
+    operationalBufferComponentKeys.some(
+      (key) => !Object.prototype.hasOwnProperty.call(components, key),
+    )
+  ) {
+    throw new TypeError(
+      "Operational buffer requires only fuel, toll, parking, and crew allowance costs.",
+    );
+  }
+  const subtotalCents = operationalBufferComponentKeys.reduce(
+    (subtotal, key) => subtotal + amountToMinorUnits(components[key]),
+    0n,
+  );
   const percentageHundredths = decimalToScaledInteger(percentage, 2, 3);
   if (percentageHundredths > 10_000n) {
     throw new RangeError("Operational buffer percentage must not exceed 100.");

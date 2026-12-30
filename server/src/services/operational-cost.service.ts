@@ -10,7 +10,10 @@ import type {
   VehicleTollClassMappingRecord,
 } from "../repositories/operational-cost.persistence.js";
 import { HttpError } from "../utils/http-error.js";
-import { calculateBufferAmounts } from "../utils/decimal-amount.js";
+import {
+  calculateBufferAmounts,
+  type OperationalBufferComponents,
+} from "../utils/decimal-amount.js";
 import type {
   CrewAllowanceRateInput,
   CrewAllowanceRateListQuery,
@@ -461,12 +464,12 @@ export class OperationalCostService {
     return { vehicle_type_id: vehicleTypeId, vehicle_class: vehicleClass };
   }
 
-  /**
-   * Applies buffer arithmetic only; callers must supply the approved cost subtotal.
-   */
-  calculateBuffer(subtotal: string, operationalBufferPercentage: string) {
+  calculateBuffer(
+    components: OperationalBufferComponents,
+    operationalBufferPercentage: string,
+  ) {
     try {
-      return calculateBufferAmounts(subtotal, operationalBufferPercentage);
+      return calculateBufferAmounts(components, operationalBufferPercentage);
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) {
         throw new HttpError(400, error.message);
